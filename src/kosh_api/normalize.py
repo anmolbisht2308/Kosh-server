@@ -59,9 +59,9 @@ def mask(value: str | None, keep: int = 4) -> str | None:
     return "••" + v[-keep:] if len(v) > keep else v
 
 
-def plan_from_name(name: str) -> str:
+def plan_from_name(name: str) -> str | None:
     n = name.lower()
-    return "direct" if "direct" in n else "regular"
+    return "direct" if "direct" in n else "regular" if "regular" in n else None
 
 
 def cash_flow(txn_type: str, amount: float | None) -> float | None:

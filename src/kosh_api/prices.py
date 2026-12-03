@@ -98,7 +98,8 @@ def parse_amfi(text: str) -> list[dict]:
                 scheme_code=code,
                 name=name,
                 base=scheme_base(name),
-                plan="direct" if "direct" in plan_text.lower() else "regular",
+                # some rows leave the plan blank; unknown is better than wrongly calling it Regular
+                plan="direct" if "direct" in plan_text.lower() else "regular" if "regular" in plan_text.lower() else None,
                 option=option_key(option or name),
                 price=nav_v,
                 date=d,
@@ -187,6 +188,24 @@ async def _refresh_nse(client: httpx.AsyncClient) -> int:
     raise RuntimeError("No NSE bhavcopy found for the last 7 days")
 
 
+COMPANIES_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+
+
+async def _refresh_companies(client: httpx.AsyncClient) -> int:
+    """NSE's full company names ('Tata Consultancy Services Limited'); the bhavcopy only has abbreviations."""
+    r = await client.get(COMPANIES_URL)
+    r.raise_for_status()
+    ops = []
+    for row in csv.DictReader(io.StringIO(r.text)):
+        row = {k.strip(): (v or "").strip() for k, v in row.items() if k}
+        isin, name = row.get("ISIN NUMBER"), row.get("NAME OF COMPANY")
+        if isin and name and isin.startswith("INE"):
+            ops.append(UpdateOne({"_id": isin}, {"$set": {"company": name}}))
+    for i in range(0, len(ops), 2000):
+        await db.prices.bulk_write(ops[i : i + 2000], ordered=False)
+    return len(ops)
+
+
 async def refresh(force: bool = False) -> dict:
     """Refresh AMFI and NSE prices if they're older than REFRESH_EVERY. Safe to call often."""
     if not settings.fetch_prices:
@@ -196,7 +215,7 @@ async def refresh(force: bool = False) -> dict:
         now = datetime.now(UTC)
         result: dict = {}
         async with httpx.AsyncClient(timeout=40, headers={"User-Agent": UA}, follow_redirects=True) as client:
-            for key, fn in (("amfi", _refresh_amfi), ("nse", _refresh_nse)):
+            for key, fn in (("amfi", _refresh_amfi), ("nse", _refresh_nse), ("companies", _refresh_companies)):
                 last = m.get(f"{key}_at")
                 if not force and last and now - last < REFRESH_EVERY:
                     continue
@@ -208,6 +227,12 @@ async def refresh(force: bool = False) -> dict:
                     result[key] = f"failed: {e}"
                     # back off for an hour before trying again
                     await db.meta.update_one({"_id": "prices"}, {"$set": {f"{key}_at": now - REFRESH_EVERY + timedelta(hours=1), f"{key}_error": str(e)[:200]}}, upsert=True)
+        try:  # sector + market-cap reference data: refreshes itself every few weeks
+            from . import exposure
+
+            result["reference"] = await exposure.refresh_reference(force=force)
+        except Exception as e:
+            log.warning("reference refresh failed: %s", e)
         return result
 
 
@@ -270,3 +295,14 @@ async def plan_gap(regular_isin: str) -> dict | None:
         gap = {"regular": r_reg, "direct": r_dir, "diff": max(0.0, r_dir - r_reg), "direct_name": direct["name"], "direct_isin": direct["_id"]}
     await db.plan_gaps.update_one({"_id": key}, {"$set": {"gap": gap, "day": today}}, upsert=True)
     return gap
+
+
+async def direct_isins(regular_isins: list[str]) -> dict[str, str]:
+    """Regular-plan ISIN -> the Direct plan ISIN of the same scheme and option (from the AMFI list)."""
+    out: dict[str, str] = {}
+    regs = [d async for d in db.prices.find({"_id": {"$in": list(set(regular_isins))}, "kind": "mf", "plan": "regular"}, {"base": 1, "option": 1})]
+    for reg in regs:
+        direct = await db.prices.find_one({"kind": "mf", "base": reg.get("base"), "option": reg.get("option"), "plan": "direct"}, {"_id": 1})
+        if direct:
+            out[reg["_id"]] = direct["_id"]
+    return out

@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
-from . import analytics, db, prices
+from . import analytics, enrich, db, prices
 from .config import settings
 from .demo import demo_portfolio
 from .normalize import merged, normalize
@@ -252,6 +252,15 @@ async def upload_statement(request: Request, file: UploadFile = File(...), passw
     try:
         cas = await asyncio.wait_for(asyncio.to_thread(read_cas_pdf, io.BytesIO(data), password, "dict"), timeout=90)
         parsed = normalize(cas, file.filename)
+        if parsed["family"] == "demat":
+            # NSDL/CDSL print a 12-month value history and an asset-class split; keep those numbers (not the text)
+            try:
+                text = await asyncio.wait_for(asyncio.to_thread(enrich.pdf_text, data, password), timeout=20)
+                parsed["meta"]["history"] = enrich.history_from_text(text)
+                parsed["meta"]["mix"] = enrich.mix_from_text(text)
+                del text
+            except Exception as e:  # nice-to-have: never fail an upload over it
+                log.info("history not read: %s", type(e).__name__)
     except IncorrectPasswordError:
         raise HTTPException(400, "Wrong PDF password. For NSDL/CDSL eCAS it's usually your PAN in capitals; for CAMS/KFintech it's the password you chose when requesting it.")
     except asyncio.TimeoutError:
@@ -274,6 +283,11 @@ async def upload_statement(request: Request, file: UploadFile = File(...), passw
     if parsed.get("investor"):
         update["$set"]["investor"] = parsed["investor"]
     await db.portfolios.update_one({"_id": uid}, update, upsert=True)
+    # warm the fund-facts cache now, so the first dashboard load already has expense ratios and categories
+    fund_isins = [m.get("isin") for m in parsed["holdings"].get("mf") or [] if m.get("isin")]
+    if fund_isins:
+        _background.add(t := asyncio.create_task(enrich.fund_meta(fund_isins, budget=45)))
+        t.add_done_callback(_background.discard)
     meta = parsed["meta"]
     return {"statement": {**meta, "source_label": FRIENDLY_SOURCE.get(meta["source"], meta["source"])}}
 
@@ -302,6 +316,7 @@ async def load_demo(u: dict = Depends(current_user)):
 
 # ---------------- portfolio ----------------
 _refresh_task: asyncio.Task | None = None
+_background: set[asyncio.Task] = set()  # keep references so fire-and-forget tasks aren't garbage-collected
 
 
 async def _fresh_prices():
@@ -360,11 +375,17 @@ async def export_csv(u: dict = Depends(current_user)):
     s = await analytics.summarize(merged(p), _statements(p))
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Type", "Name", "ISIN", "Symbol/Folio", "Units/Qty", "Price", "Price date", "Value", "Invested", "XIRR %"])
+    w.writerow(["Type", "Name", "ISIN", "Symbol", "Account / folio", "Units/Qty", "Price", "Price date", "Value", "Invested", "Expense ratio %"])
     for m in s["holdings"]["mf"]:
-        w.writerow(["Mutual fund", m["name"], m.get("isin"), m.get("folio"), m["units"], m.get("price"), m.get("price_date"), m["value"], m.get("cost"), round(m["xirr"] * 100, 2) if m.get("xirr") is not None else ""])
+        er = (m.get("meta") or {}).get("expense_ratio")
+        for lot in m["lots"]:
+            where = lot.get("account") or ""
+            if lot.get("folio"):
+                where = f"{where} · folio {lot['folio']}".strip(" ·")
+            w.writerow(["Mutual fund" if m.get("plan") != "etf" else "ETF", m["name"], m.get("isin"), "", where, lot.get("units"), m.get("price"), m.get("price_date"), lot.get("value"), lot.get("cost") or "", round(er * 100, 2) if er is not None else ""])
     for x in s["holdings"]["stocks"]:
-        w.writerow(["Stock", x["name"], x.get("isin"), x.get("symbol"), x["qty"], x.get("price"), x.get("price_date"), x["value"], "", ""])
+        for lot in x["lots"]:
+            w.writerow(["Stock", x["name"], x.get("isin"), x.get("symbol"), lot.get("account") or "", lot.get("qty"), x.get("price"), x.get("price_date"), lot.get("value"), "", ""])
     for b in s["holdings"]["bonds"]:
         w.writerow(["Bond", b["name"], b.get("isin"), "", b["qty"], "", b.get("as_of"), b["value"], "", ""])
     return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="kosh-portfolio.csv"'})

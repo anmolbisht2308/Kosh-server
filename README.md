@@ -18,6 +18,10 @@ It is **not investment advice** and never recommends what to buy or sell.
 | Fund prices and categories | AMFI daily NAV file (`portal.amfiindia.com/spages/NAVAll.txt`) | Free, official |
 | Stock prices | NSE daily bhavcopy CSV, matched by ISIN | Free, public |
 | 1-year NAV history (Direct vs Regular) | [api.mfapi.in](https://www.mfapi.in) | Free, no key |
+| Company names | NSE `EQUITY_L.csv` (full names, matched by ISIN) | Free, public |
+| Fund facts: expense ratio, risk, category, returns | Kuvera's public scheme data via [mf.captnemo.in](https://mf.captnemo.in) (Direct plans; cached 7 days) | Free, no key |
+| Market cap (Large/Mid/Small) | AMFI's half-yearly *Average Market Capitalization* list | Free, official |
+| Industry of each stock | NSE index constituent lists (niftyindices.com, ~750 companies) | Free, public |
 | Login | Email + password, with a one-time **recovery code** instead of password-reset emails | Free, no email service |
 | Database | MongoDB Atlas free tier (M0) | Free |
 | API hosting | Google Cloud Run (scales to zero) | Free tier at small scale |
@@ -37,12 +41,14 @@ kosh/
 - `main.py`: routes for sign-up/login/recovery, statement upload, portfolio, demo, CSV export, account deletion and the scheduler price refresh.
 - `normalize.py`: turns casparser output into holdings, and merges CAMS and eCAS statements without double counting (the CAMS copy wins because it has transactions).
 - `prices.py`: AMFI and NSE downloads, caching, and pairing each Regular plan with its Direct twin.
-- `analytics.py`: XIRR, live valuation, allocation and insights.
+- `analytics.py`: XIRR, live valuation, allocation, accounts, movers, history and insights.
+- `enrich.py`: readable names (NSE company names, AMFI/Kuvera scheme names instead of the statement's registrar text), one position per ISIN with a per-account breakdown, fund facts, the fee maths (₹/year, Regular→Direct saving) and the 12-month value history printed on NSDL/CDSL statements.
+- `exposure.py`: market-cap, sector and geography look-through. Direct stocks are exact; each fund's split is estimated from SEBI's category rules (no free source publishes every fund's holdings in one place).
 - `demo.py`: a sample portfolio built from real ISINs, so people can try Kosh without a statement.
 - `security.py`: bcrypt hashes, JWT sessions (a password change logs out other devices) and rate limits.
 
 **Privacy**
-- The PDF and its password are read in memory and never written anywhere.
+- The PDF and its password are read in memory and never written anywhere (only the numbers read from it are kept).
 - PAN, phone and address are never stored, and demat account numbers are cut to their last 4 digits.
 - Users can export or delete everything themselves.
 
