@@ -314,7 +314,7 @@ async def upload_statement(request: Request, file: UploadFile = File(...), passw
         _background.add(t := asyncio.create_task(enrich.fund_meta(fund_isins, budget=45)))
         t.add_done_callback(_background.discard)
     log.info("statement read: kind=%s rows=%s matched_funds=%s replaced=%s", parsed.kind, sum(acc["counts"].values()), matched, bool(old))
-    return {"account": normalize.public(acc), "replaced": bool(old)}
+    return {"account": normalize.public(acc), "statement": normalize.as_statement(acc), "replaced": bool(old)}
 
 
 @app.delete("/api/statements/{account_id}")
@@ -374,6 +374,7 @@ async def get_portfolio(u: dict = Depends(current_user)):
         "is_demo": bool(p.get("is_demo")),
         "investor": p.get("investor"),
         "uploads": [normalize.public(a) for a in accs],
+        "statements": [normalize.as_statement(a) for a in accs],
         "prices_updated": {"funds": m.get("amfi_at"), "stocks": m.get("nse_at"), "fx": fx.get("at")},
         **summary,
     }

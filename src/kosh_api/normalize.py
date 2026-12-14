@@ -70,6 +70,23 @@ def public(a: dict) -> dict:
     return {k: v for k, v in a.items() if k not in ("holdings", "key")}
 
 
+def as_statement(a: dict) -> dict:
+    """An account in the shape the previous web app reads (`statements`), so a cached or
+    not-yet-redeployed frontend keeps working. Safe to remove once every client reads `uploads`."""
+    return {
+        "family": a["id"],
+        "source": a.get("broker") or "",
+        "source_label": a.get("label") or "",
+        "detailed": False,
+        "period_to": a.get("as_of"),
+        "filename": a.get("filename") or "",
+        "uploaded_at": a.get("uploaded_at"),
+        "counts": a.get("counts") or {},
+        "statement_total": a.get("total"),
+        "history": a.get("history") or [],
+    }
+
+
 def merged(portfolio: dict) -> dict:
     accs = uploads(portfolio)
     legacy_rta = {m.get("isin") for m in ((portfolio.get("rta") or {}).get("holdings") or {}).get("mf") or []}

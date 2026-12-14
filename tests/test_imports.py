@@ -197,3 +197,12 @@ def test_older_cas_uploads_still_show_until_removed():
     accs = uploads(p)
     assert accs[0]["id"] == "rta" and accs[0]["legacy"] and accs[0]["as_of"] == "2026-10-31"
     assert len(merged(p)["mf"]) == 1
+
+
+def test_accounts_also_read_as_old_statements():
+    from kosh_api.normalize import as_statement
+
+    a = {"id": "abc", "label": "Zerodha ••1234", "broker": "Zerodha", "as_of": "2026-12-01", "counts": {"stocks": 2}, "total": 100.0}
+    s = as_statement(a)
+    assert s["family"] == "abc" and s["source_label"] == "Zerodha ••1234" and s["period_to"] == "2026-12-01"
+    assert s["counts"] == {"stocks": 2}
