@@ -122,6 +122,8 @@ async def value_holdings(h: dict) -> dict:
             item["price_date"] = m.get("as_of")
         if item.get("cost"):
             item["gain"] = round(item["value"] - item["cost"], 2)
+        if item["asset"] == "gold" and "silver" in f"{item.get('name') or ''} {m.get('name') or ''}".lower():
+            item["asset"] = "silver"
         item["xirr"] = fund_xirr(item, today.date())
         item.pop("transactions", None)
         item["has_transactions"] = bool(m.get("transactions"))
@@ -222,7 +224,102 @@ def portfolio_xirr(raw_mf: list[dict], valued_mf: list[dict], today: date) -> fl
 
 
 # ---------------- summary + insights ----------------
-ASSET_LABEL = {"stocks": "Stocks", "us": "US stocks", "crypto": "Crypto", "equity": "Equity funds", "international": "International funds", "debt": "Debt funds", "hybrid": "Hybrid funds", "gold": "Gold & silver", "bonds": "Bonds", "nps": "NPS"}
+ASSET_LABEL = {"stocks": "Stocks", "us": "US stocks", "crypto": "Crypto", "equity": "Equity funds", "international": "International funds", "debt": "Debt funds", "hybrid": "Hybrid funds", "gold": "Gold", "silver": "Silver", "bonds": "Bonds", "nps": "NPS"}
+
+
+# ---------------- asset classes for the overview chart ----------------
+# Fixed order: it is also the colour order on the chart, so a class keeps its colour whatever else you hold.
+CLASSES = [
+    ("equity_in", "Indian equity"),
+    ("global", "US & global"),
+    ("silver", "Silver"),
+    ("gold", "Gold"),
+    ("crypto", "Crypto"),
+    ("debt", "Debt & bonds"),
+    ("hybrid", "Hybrid"),
+    ("other", "NPS & other"),
+]
+_FUND_CLASS = {"equity": "equity_in", "international": "global", "gold": "gold", "silver": "silver", "debt": "debt", "hybrid": "hybrid"}
+_ETF_SUB = {"equity_in": "ETFs", "global": "International ETFs", "gold": "Gold ETFs", "silver": "Silver ETFs", "debt": "Debt ETFs"}
+_FUND_SUB = {"global": "International funds", "gold": "Gold funds", "silver": "Silver funds"}
+
+
+def _invested(pos: dict) -> tuple[float, float]:
+    """(what was paid, what that part is worth today), counting only lots whose statement gives a cost."""
+    lots = pos.get("lots") or []
+    costed = [l for l in lots if l.get("cost")]
+    if costed:
+        return sum(l["cost"] for l in costed), sum(l.get("value") or 0 for l in costed)
+    if pos.get("cost"):
+        return pos["cost"], pos.get("value") or 0
+    return 0.0, 0.0
+
+
+def breakdown(funds: list[dict], stocks: list[dict], us: list[dict], coins: list[dict], bonds: list[dict], nps: dict | None, total: float) -> list[dict]:
+    """Asset class → subcategories, each with value, share, invested (where known), gain and today's change."""
+    groups: dict[str, dict[str, dict]] = {}
+
+    def add(cls: str, sub: str, pos: dict) -> None:
+        g = groups.setdefault(cls, {}).setdefault(sub, {"value": 0.0, "invested": 0.0, "invested_value": 0.0, "count": 0, "cost_known": 0, "day_change": 0.0})
+        cost, cost_value = _invested(pos)
+        g["value"] += pos.get("value") or 0
+        g["invested"] += cost
+        g["invested_value"] += cost_value
+        g["count"] += 1
+        g["cost_known"] += 1 if cost else 0
+        g["day_change"] += pos.get("day_change") or 0
+
+    for f in funds:
+        cls = _FUND_CLASS.get(f.get("asset") or "", "equity_in")
+        if f.get("plan") == "etf":
+            sub = _ETF_SUB.get(cls, "ETFs")
+        else:
+            cat = (f.get("meta") or {}).get("fund_category") or (f.get("category") or "").split(" - ")[-1].strip()
+            cat = re.sub(r"\bfund\b", "Fund", re.sub(r"\s*/\s*", "/", cat))  # AMFI spells some categories two ways
+            sub = _FUND_SUB.get(cls) or cat or "Other funds"
+        add(cls, sub, f)
+    for x in stocks:
+        add("equity_in", "Stocks", x)
+    for x in us:
+        add("global", "US stocks", x)
+    for x in coins:
+        add("crypto", x.get("name") or x.get("symbol") or "Coin", x)
+    for b in bonds:
+        add("debt", "Bonds", b)
+    if nps and nps.get("value"):
+        add("other", "NPS", nps)
+
+    def finish(g: dict, key: str, label: str) -> dict:
+        inv = round(g["invested"], 2)
+        return {
+            "key": key,
+            "label": label,
+            "value": round(g["value"], 2),
+            "share": g["value"] / total if total else 0,
+            "invested": inv or None,
+            "invested_value": round(g["invested_value"], 2) if inv else None,
+            "gain": round(g["invested_value"] - g["invested"], 2) if inv else None,
+            "count": g["count"],
+            "cost_known": g["cost_known"],
+            "day_change": round(g["day_change"], 2),
+        }
+
+    out = []
+    for key, label in CLASSES:
+        subs = groups.get(key)
+        if not subs:
+            continue
+        rows = [finish(g, f"{key}:{name}", name) for name, g in subs.items() if g["value"] > 0]
+        if not rows:
+            continue
+        rows.sort(key=lambda r: -r["value"])
+        whole = {k: sum(g[k] for g in subs.values()) for k in ("value", "invested", "invested_value", "count", "cost_known", "day_change")}
+        cls = finish(whole, key, label)
+        for r in rows:
+            r["share_in_class"] = r["value"] / cls["value"] if cls["value"] else 0
+        cls["subs"] = rows
+        out.append(cls)
+    return out
 
 
 async def summarize(holdings: dict, statements: list[dict]) -> dict:
@@ -352,6 +449,7 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
         "equity_gain": {"invested": round(st_invested, 2), "invested_value": round(st_cost_value, 2), "gain": round(st_cost_value - st_invested, 2), "cost_known_for": len(st_cost)},
         "xirr": portfolio_xirr(v["_raw_mf"], v["mf"], today),
         "allocation": allocation,
+        "breakdown": breakdown(funds, stocks, us, coins, v["bonds"], v["nps"], total),
         "accounts": accounts,
         "history": history,
         "movers": [{"id": x["id"], "name": x["name"], "kind": x.get("kind"), "day_change": x["day_change"], "value": x["value"]} for x in movers],

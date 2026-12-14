@@ -237,3 +237,30 @@ def test_coins_merge_across_wallets_and_networks():
     assert eth["networks"] == ["Base", "Ethereum"]
     assert [l["network"] for l in eth["lots"]] == ["Ethereum", "Base"]
     assert "network_name" not in eth and "account_id" not in eth
+
+
+# ---------------- overview chart ----------------
+def test_breakdown_groups_classes_and_keeps_invested_honest():
+    from kosh_api.analytics import breakdown
+
+    funds = [
+        {"asset": "equity", "plan": "direct", "category": "Equity Scheme - Mid Cap Fund", "value": 60000, "day_change": 300, "lots": [{"value": 60000, "cost": 50000}]},
+        {"asset": "equity", "plan": "etf", "value": 10000, "lots": [{"value": 10000, "cost": None}]},
+        {"asset": "gold", "plan": "etf", "value": 8000, "lots": [{"value": 8000, "cost": 6000}]},
+        {"asset": "silver", "plan": "etf", "value": 2000, "lots": [{"value": 2000, "cost": 2500}]},
+    ]
+    stocks = [{"value": 15000, "day_change": -100, "lots": [{"value": 15000, "cost": 12000}]}]
+    us = [{"value": 3000, "lots": [{"value": 3000, "cost": 2000}]}]
+    coins = [{"name": "Bitcoin", "value": 2000, "lots": [{"value": 2000}]}]
+    out = breakdown(funds, stocks, us, coins, [], None, 100000)
+
+    assert [c["key"] for c in out] == ["equity_in", "global", "silver", "gold", "crypto"]
+    eq = out[0]
+    assert eq["value"] == 85000 and abs(eq["share"] - 0.85) < 1e-9
+    assert eq["invested"] == 62000 and eq["invested_value"] == 75000 and eq["gain"] == 13000
+    assert eq["cost_known"] == 2 and eq["count"] == 3 and eq["day_change"] == 200
+    assert [s["label"] for s in eq["subs"]] == ["Mid Cap Fund", "Stocks", "ETFs"]
+    assert eq["subs"][2]["invested"] is None and eq["subs"][2]["gain"] is None
+    assert out[2]["gain"] == -500  # silver below cost
+    crypto = out[4]
+    assert crypto["subs"][0]["label"] == "Bitcoin" and crypto["invested"] is None
