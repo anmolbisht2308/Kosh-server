@@ -1,7 +1,7 @@
-"""Readable names, one row per holding, statement history and fund fees."""
+"""Readable names, one row per holding and fund fees."""
 
 from kosh_api import enrich
-from kosh_api.normalize import plan_from_name
+from kosh_api.imports import plan_from_name
 from kosh_api.prices import parse_amfi
 
 
@@ -34,25 +34,11 @@ def test_blank_plan_is_unknown_not_regular():
     assert rows["INF174K01DS9"]["plan"] == "regular"
 
 
-def test_statement_history_and_mix_are_read():
-    text = """Month-Year Portfolio Valuation
-Nov 2025 6,13,128.59
-Dec 2025 6,96,834.56 83,705.97 13.65
-Oct 2026 11,91,899.20 16,898.60 1.44
-Asset Class Value Percentage
-Equity 4,19,963.28 35.23
-Mutual Fund Folios 5,54,024.59 46.48
-Mutual Funds Held in Demat Form 2,17,911.33 18.28
-"""
-    assert enrich.history_from_text(text) == [{"month": "2025-11", "value": 613128.59}, {"month": "2025-12", "value": 696834.56}, {"month": "2026-10", "value": 1191899.2}]
-    assert enrich.mix_from_text(text) == {"equity": 419963.28, "mf_folios": 554024.59, "mf_demat": 217911.33}
-
-
 def test_same_isin_in_two_accounts_is_one_position():
     lots = [
-        {"id": "eq:INE040A01034:••8806", "isin": "INE040A01034", "name": "HDFC Bank", "qty": 30, "value": 25860, "day_change": 100, "account": "INDstocks"},
+        {"id": "eq:INE040A01034:••4321", "isin": "INE040A01034", "name": "HDFC Bank", "qty": 30, "value": 25860, "day_change": 100, "account": "INDstocks"},
         {"id": "eq:INE040A01034:••1116", "isin": "INE040A01034", "name": "HDFC Bank", "qty": 30, "value": 25860, "day_change": 100, "account": "Groww"},
-        {"id": "eq:INE154A01025:••8806", "isin": "INE154A01025", "name": "ITC", "qty": 56, "value": 16744, "account": "INDstocks"},
+        {"id": "eq:INE154A01025:••4321", "isin": "INE154A01025", "name": "ITC", "qty": 56, "value": 16744, "account": "INDstocks"},
     ]
     out = enrich.consolidate(lots, "stock")
     assert len(out) == 2

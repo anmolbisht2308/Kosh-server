@@ -1,67 +1,25 @@
-"""Turn casparser output into Kosh holdings.
+"""Combine every uploaded account into one portfolio, counting each holding once.
 
-Two families of statement:
-  - RTA CAS (CAMS / KFintech): mutual fund folios, often with every transaction.
-  - Depository eCAS (NSDL / CDSL): demat stocks, bonds, NPS, MFs held in demat,
-    and usually a "Mutual Fund Folios" section repeating the RTA folios.
-Each upload replaces the holdings of its own family, and folios present in both
-are counted once (the RTA copy wins because it carries transactions).
+Each upload is one account: a demat (stocks, ETFs, bonds, funds held in demat), a mutual fund
+platform's folios, or a US stocks account. Uploading the same account again replaces it.
+
+Older portfolios may still carry the CAS uploads Kosh used to read (`rta` and `demat`); they
+show up as two accounts until the person removes them.
+
+Counting once:
+  - the same folio (fund + folio number) in two uploads is one holding; the copy with
+    transactions wins, then the newer upload;
+  - fund units held in a demat that a folio upload also lists (same fund, the folio has the
+    same units plus a fraction that demat can't hold) are one holding; the folio copy wins
+    because it carries the cost.
 """
 
 from __future__ import annotations
 
-import re
-from datetime import date, datetime
-from decimal import Decimal
-from typing import Any
-
-from . import casfix  # noqa: F401  (fixes casparser layouts it misses; applied on import)
-
-RTA_TYPES = {"CAMS", "KFINTECH"}
-DEMAT_TYPES = {"NSDL", "CDSL"}
-
 OUTFLOW = {"PURCHASE", "PURCHASE_SIP", "SWITCH_IN", "SWITCH_IN_MERGER", "STT_TAX", "STAMP_DUTY_TAX", "TDS_TAX"}
 INFLOW = {"REDEMPTION", "SWITCH_OUT", "SWITCH_OUT_MERGER", "DIVIDEND_PAYOUT"}
 
-
-def _f(x: Any) -> float | None:
-    if x is None or x == "":
-        return None
-    try:
-        return float(Decimal(str(x).replace(",", "")))
-    except Exception:
-        return None
-
-
-_DATE_FORMATS = ("%Y-%m-%d", "%d-%b-%Y", "%d-%m-%Y", "%d/%m/%Y", "%d %b %Y", "%d-%B-%Y")
-
-
-def to_iso(d: Any) -> str | None:
-    if d is None:
-        return None
-    if isinstance(d, datetime):
-        return d.date().isoformat()
-    if isinstance(d, date):
-        return d.isoformat()
-    s = str(d).strip()
-    for fmt in _DATE_FORMATS:
-        try:
-            return datetime.strptime(s, fmt).date().isoformat()
-        except ValueError:
-            continue
-    return None
-
-
-def mask(value: str | None, keep: int = 4) -> str | None:
-    if not value:
-        return None
-    v = re.sub(r"\s", "", str(value))
-    return "••" + v[-keep:] if len(v) > keep else v
-
-
-def plan_from_name(name: str) -> str | None:
-    n = name.lower()
-    return "direct" if "direct" in n else "regular" if "regular" in n else None
+LEGACY = {"rta": "Mutual funds (earlier CAS upload)", "demat": "Demat (earlier eCAS upload)"}
 
 
 def cash_flow(txn_type: str, amount: float | None) -> float | None:
@@ -75,222 +33,78 @@ def cash_flow(txn_type: str, amount: float | None) -> float | None:
     return None  # reinvested dividends, segregation, gifts, misc: no cash moved
 
 
-def _get(obj: Any, key: str, default: Any = None) -> Any:
-    if isinstance(obj, dict):
-        return obj.get(key, default)
-    return getattr(obj, key, default)
+def _counts(h: dict) -> dict:
+    return {k: len(h.get(k) or []) for k in ("stocks", "mf", "bonds", "us")}
 
 
-def statement_meta(cas: Any, filename: str | None) -> dict:
-    period = _get(cas, "statement_period")
-    file_type = str(_get(cas, "file_type") or "UNKNOWN")
-    file_type = file_type.split(".")[-1]  # enum repr -> name
-    return {
-        "source": file_type,
-        "family": "rta" if file_type in RTA_TYPES else "demat" if file_type in DEMAT_TYPES else "unknown",
-        "detailed": str(_get(cas, "cas_type") or "").endswith("DETAILED"),
-        "period_from": to_iso(_get(period, "from_") or _get(period, "from")),
-        "period_to": to_iso(_get(period, "to")),
-        "filename": (filename or "statement.pdf")[:120],
-    }
-
-
-def from_rta(cas: Any, as_of_default: str | None) -> list[dict]:
-    """CAMS / KFintech: one holding per scheme per folio. Closed schemes (0 units) are skipped."""
-    out: list[dict] = []
-    for folio in _get(cas, "folios", []) or []:
-        folio_no = str(_get(folio, "folio") or "").strip()
-        amc = _get(folio, "amc") or ""
-        for s in _get(folio, "schemes", []) or []:
-            units = _f(_get(s, "close")) or 0.0
-            val = _get(s, "valuation")
-            value = _f(_get(val, "value")) or 0.0
-            if units <= 0.0005 and value <= 1:
-                continue
-            name = str(_get(s, "scheme") or "Unknown scheme").strip()
-            txns = []
-            for t in _get(s, "transactions", []) or []:
-                ttype = str(_get(t, "type") or "UNKNOWN").split(".")[-1]
-                amount = _f(_get(t, "amount"))
-                txns.append(
-                    {
-                        "date": to_iso(_get(t, "date")),
-                        "type": ttype,
-                        "amount": amount,
-                        "units": _f(_get(t, "units")),
-                        "nav": _f(_get(t, "nav")),
-                        "flow": cash_flow(ttype, amount),
-                    }
-                )
-            isin = _get(s, "isin")
-            out.append(
-                {
-                    "id": f"mf:{isin or _get(s, 'rta_code')}:{folio_no}",
-                    "kind": "mf",
-                    "held_in": "folio",
-                    "name": name,
-                    "isin": isin,
-                    "amfi": str(_get(s, "amfi")) if _get(s, "amfi") else None,
-                    "amc": amc,
-                    "folio": folio_no,
-                    "units": units,
-                    "nav": _f(_get(val, "nav")),
-                    "value": value,
-                    "cost": _f(_get(val, "cost")),
-                    "as_of": to_iso(_get(val, "date")) or as_of_default,
-                    "plan": plan_from_name(name),
-                    "transactions": [t for t in txns if t["date"]],
-                }
-            )
-    return out
-
-
-def from_demat(cas: Any, as_of_default: str | None) -> dict:
-    """NSDL / CDSL eCAS: stocks, bonds, MFs (demat and folio sections) and NPS."""
-    mfs: list[dict] = []
-    stocks: list[dict] = []
-    bonds: list[dict] = []
-    accounts: list[dict] = []
-    for acc in _get(cas, "accounts", []) or []:
-        acc_type = str(_get(acc, "type") or "")
-        is_folios = acc_type.lower().startswith("mutual fund folios")
-        label = "Mutual fund folios" if is_folios else f"{_get(acc, 'name') or acc_type} {mask(_get(acc, 'client_id')) or ''}".strip()
-        start = (len(mfs), len(stocks), len(bonds))
-        for e in _get(acc, "equities", []) or []:
-            qty = _f(_get(e, "num_shares")) or 0.0
-            if qty <= 0:
-                continue
-            isin = _get(e, "isin")
-            stocks.append(
-                {
-                    "id": f"eq:{isin}:{mask(_get(acc, 'client_id')) or acc_type}",
-                    "kind": "stock",
-                    "name": (_get(e, "name") or isin or "").strip(),
-                    "isin": isin,
-                    "symbol": _get(e, "symbol"),
-                    "qty": qty,
-                    "price": _f(_get(e, "price")),
-                    "value": _f(_get(e, "value")) or 0.0,
-                    "account": label,
-                    "as_of": as_of_default,
-                }
-            )
-        for m in _get(acc, "mutual_funds", []) or []:
-            units = _f(_get(m, "balance")) or 0.0
-            if units <= 0.0005:
-                continue
-            isin = _get(m, "isin")
-            name = (_get(m, "name") or isin or "").strip()
-            folio_no = str(_get(m, "folio") or "").strip()
-            mfs.append(
-                {
-                    "id": f"mf:{isin}:{folio_no or mask(_get(acc, 'client_id')) or 'demat'}",
-                    "kind": "mf",
-                    "held_in": "folio" if is_folios else "demat",
-                    "name": name,
-                    "isin": isin,
-                    "amfi": str(_get(m, "amfi")) if _get(m, "amfi") else None,
-                    "amc": None,
-                    "folio": folio_no or None,
-                    "units": units,
-                    "nav": _f(_get(m, "nav")),
-                    "value": _f(_get(m, "value")) or 0.0,
-                    "cost": _f(_get(m, "total_cost")),
-                    "as_of": as_of_default,
-                    "plan": plan_from_name(name),
-                    "transactions": [],
-                    "account": label,
-                }
-            )
-        for b in _get(acc, "bonds", []) or []:
-            bonds.append(
-                {
-                    "id": f"bond:{_get(b, 'isin')}:{mask(_get(acc, 'client_id')) or acc_type}",
-                    "kind": "bond",
-                    "name": (_get(b, "name") or _get(b, "isin") or "").strip(),
-                    "isin": _get(b, "isin"),
-                    "qty": _f(_get(b, "num_bonds")) or 0.0,
-                    "value": _f(_get(b, "value")) or 0.0,
-                    "coupon": _f(_get(b, "coupon_rate")),
-                    "maturity": _get(b, "maturity_date"),
-                    "account": label,
-                    "as_of": as_of_default,
-                }
-            )
-        read = sum(x["value"] for x in mfs[start[0] :] + stocks[start[1] :] + bonds[start[2] :])
-        accounts.append(
-            {
-                "label": label,
-                "kind": "folios" if is_folios else "nsdl" if "nsdl" in acc_type.lower() else "cdsl",
-                "statement": _f(_get(acc, "balance")),
-                "read": round(read, 2),
-            }
-        )
-    nps = None
-    raw_nps = _get(cas, "nps")
-    if raw_nps:
-        nps = {
-            "value": _f(_get(raw_nps, "value")) or 0.0,
-            "schemes": [
-                {"scheme": _get(s, "scheme"), "tier": _get(s, "tier"), "units": _f(_get(s, "units")), "nav": _f(_get(s, "nav")), "value": _f(_get(s, "value")) or 0.0}
-                for s in _get(raw_nps, "schemes", []) or []
-            ],
-            "as_of": as_of_default,
-        }
-    if nps:
-        accounts.append({"label": "NPS", "kind": "nps", "statement": nps["value"], "read": nps["value"]})
-    return {"mf": mfs, "stocks": stocks, "bonds": bonds, "nps": nps, "_accounts": accounts}
-
-
-def statement_gaps(accounts: list[dict]) -> list[dict]:
-    """Accounts where what Kosh itemised falls short of the total the statement itself prints."""
-    out = []
-    for a in accounts:
-        stmt, read = a.get("statement"), a.get("read") or 0.0
-        if stmt is None:
+def uploads(p: dict) -> list[dict]:
+    """Every account in the portfolio, newest upload first, each with its holdings."""
+    out = [dict(a) for a in p.get("accounts") or []]
+    for fam, label in LEGACY.items():
+        part = p.get(fam)
+        if not part:
             continue
-        gap = stmt - read
-        if abs(gap) > max(100.0, 0.005 * stmt):
-            out.append({**a, "gap": round(gap, 2)})
+        h = part.get("holdings") or {}
+        meta = part.get("meta") or {}
+        out.append({
+            "id": fam,
+            "label": label,
+            "broker": meta.get("source"),
+            "kind": "mf" if fam == "rta" else "demat",
+            "filename": meta.get("filename"),
+            "as_of": meta.get("period_to"),
+            "uploaded_at": part.get("uploaded_at"),
+            "legacy": True,
+            "counts": _counts(h),
+            "total": round(sum((x.get("value") or 0) for k in ("mf", "stocks", "bonds") for x in h.get(k) or []), 2),
+            "currency": "INR",
+            "history": meta.get("history") or [],
+            "holdings": h,
+        })
+    out.sort(key=lambda a: a.get("uploaded_at") or 0, reverse=True)
     return out
 
 
-def investor_name(cas: Any) -> str | None:
-    info = _get(cas, "investor_info")
-    name = _get(info, "name") if info else None
-    return str(name).strip().title() if name else None
-
-
-def normalize(cas: Any, filename: str | None = None) -> dict:
-    """Returns {"meta": …, "family": "rta"|"demat", "holdings": {…}} ready to store."""
-    meta = statement_meta(cas, filename)
-    as_of = meta["period_to"]
-    if meta["family"] == "rta":
-        holdings = {"mf": from_rta(cas, as_of), "stocks": [], "bonds": [], "nps": None}
-    elif meta["family"] == "demat":
-        holdings = from_demat(cas, as_of)
-        meta["accounts"] = holdings.pop("_accounts")
-        meta["statement_total"] = round(sum(a["statement"] or 0.0 for a in meta["accounts"]), 2)
-    else:
-        raise ValueError("This doesn't look like a CAS from CAMS, KFintech, NSDL or CDSL")
-    meta["counts"] = {k: len(v) for k, v in holdings.items() if isinstance(v, list)}
-    return {"meta": meta, "family": meta["family"], "holdings": holdings, "investor": investor_name(cas)}
+def public(a: dict) -> dict:
+    """An account as the web app sees it: everything but the holdings themselves."""
+    return {k: v for k, v in a.items() if k not in ("holdings", "key")}
 
 
 def merged(portfolio: dict) -> dict:
-    """Combine the RTA and demat families into one view without double counting."""
-    rta = (portfolio.get("rta") or {}).get("holdings") or {}
-    demat = (portfolio.get("demat") or {}).get("holdings") or {}
-    rta_mf = rta.get("mf") or []
-    seen_folio = {(m.get("isin"), (m.get("folio") or "").split("/")[0].strip()) for m in rta_mf}
-    seen_isin = {m.get("isin") for m in rta_mf}
-    mf = list(rta_mf)
-    for m in demat.get("mf") or []:
-        folio = (m.get("folio") or "").split("/")[0].strip()
-        if (m.get("isin"), folio) in seen_folio:
-            continue
-        # eCAS folio sections sometimes print the folio differently; same ISIN outside demat = same holding
-        if m.get("held_in") == "folio" and m.get("isin") in seen_isin:
+    accs = uploads(portfolio)
+    legacy_rta = {m.get("isin") for m in ((portfolio.get("rta") or {}).get("holdings") or {}).get("mf") or []}
+    folios: dict[tuple, dict] = {}
+    demat_mf: list[dict] = []
+    stocks: list[dict] = []
+    bonds: list[dict] = []
+    us: list[dict] = []
+    nps = None
+    for a in accs:  # newest first
+        h = a.get("holdings") or {}
+        for m in h.get("mf") or []:
+            if m.get("held_in") == "folio":
+                if a["id"] == "demat" and m.get("isin") in legacy_rta:
+                    continue  # an eCAS repeats the CAS folios, sometimes with the folio printed differently
+                key = (m.get("isin") or m.get("name"), (m.get("folio") or "").split("/")[0].strip())
+                cur = folios.get(key)
+                if cur is None or (m.get("transactions") and not cur.get("transactions")):
+                    folios[key] = m
+            else:
+                demat_mf.append(m)
+        stocks += h.get("stocks") or []
+        bonds += h.get("bonds") or []
+        us += h.get("us") or []
+        nps = nps or h.get("nps")
+
+    folio_units: dict[str, list[float]] = {}
+    for m in folios.values():
+        if m.get("isin"):
+            folio_units.setdefault(m["isin"], []).append(m.get("units") or 0.0)
+    mf = list(folios.values())
+    for m in demat_mf:
+        u = m.get("units") or 0.0
+        if any(0 <= fu - u < 1 for fu in folio_units.get(m.get("isin") or "", [])):
             continue
         mf.append(m)
-    return {"mf": mf, "stocks": demat.get("stocks") or [], "bonds": demat.get("bonds") or [], "nps": demat.get("nps")}
+    return {"mf": mf, "stocks": stocks, "bonds": bonds, "nps": nps, "us": us}
+

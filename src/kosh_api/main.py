@@ -1,4 +1,4 @@
-"""Kosh API: one view of your mutual funds and stocks, from the free CAS statement."""
+"""Kosh API: one view of your stocks, mutual funds and US stocks, from the holdings statements your apps already give you."""
 
 from __future__ import annotations
 
@@ -8,12 +8,11 @@ import hmac
 import io
 import logging
 import re
+import secrets
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from bson import ObjectId
-from casparser import read_cas_pdf
-from casparser.exceptions import IncorrectPasswordError, ParserException
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,10 +20,9 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
-from . import analytics, enrich, db, prices
+from . import analytics, db, enrich, imports, normalize, prices
 from .config import settings
 from .demo import demo_portfolio
-from .normalize import merged, normalize
 from .security import (
     check_secret,
     client_ip,
@@ -237,80 +235,111 @@ async def delete_account(body: DeleteIn, u: dict = Depends(current_user)):
 
 
 # ---------------- statements ----------------
-FRIENDLY_SOURCE = {"CAMS": "CAMS", "KFINTECH": "KFintech", "NSDL": "NSDL", "CDSL": "CDSL"}
+MAX_ACCOUNTS = 25
 
 
 @app.post("/api/statements", status_code=201)
 async def upload_statement(request: Request, file: UploadFile = File(...), password: str = Form("", max_length=64), u: dict = Depends(current_user)):
-    """Reads the PDF in memory. Neither the file nor its password is ever saved or logged."""
+    """One holdings statement (Excel, CSV or PDF) = one account. Read in memory; the file and its password are never saved or logged."""
     upload_limiter.check(f"upload:{u['_id']}")
     data = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
     if len(data) > settings.max_upload_mb * 1024 * 1024:
-        raise HTTPException(413, f"That file is over {settings.max_upload_mb} MB. CAS statements are usually under 2 MB.")
-    if not data.startswith(b"%PDF"):
-        raise HTTPException(400, "Please upload the CAS as a PDF file")
+        raise HTTPException(413, f"That file is over {settings.max_upload_mb} MB. Holdings statements are usually well under 1 MB.")
+    if not data:
+        raise HTTPException(400, "That file is empty")
     try:
-        cas = await asyncio.wait_for(asyncio.to_thread(read_cas_pdf, io.BytesIO(data), password, "dict"), timeout=90)
-        parsed = normalize(cas, file.filename)
-        if parsed["family"] == "demat":
-            # NSDL/CDSL print a 12-month value history and an asset-class split; keep those numbers (not the text)
-            try:
-                text = await asyncio.wait_for(asyncio.to_thread(enrich.pdf_text, data, password), timeout=20)
-                parsed["meta"]["history"] = enrich.history_from_text(text)
-                parsed["meta"]["mix"] = enrich.mix_from_text(text)
-                del text
-            except Exception as e:  # nice-to-have: never fail an upload over it
-                log.info("history not read: %s", type(e).__name__)
-    except IncorrectPasswordError:
-        raise HTTPException(400, "Wrong PDF password. For NSDL/CDSL eCAS it's usually your PAN in capitals; for CAMS/KFintech it's the password you chose when requesting it.")
+        parsed = await asyncio.wait_for(asyncio.to_thread(imports.read_statement, data, file.filename or "statement", password), timeout=60)
+    except imports.StatementError as e:
+        raise HTTPException(422, str(e))
     except asyncio.TimeoutError:
-        raise HTTPException(422, "This statement took too long to read. Try a shorter date range.")
-    except (ParserException, ValueError) as e:
-        log.info("CAS parse failed: %s", type(e).__name__)
-        raise HTTPException(422, "We couldn't read this statement. Kosh reads the Consolidated Account Statement (CAS) from CAMS, KFintech, NSDL or CDSL.")
-    except Exception as e:  # never echo PDF contents back
-        log.warning("CAS parse crashed: %s", type(e).__name__)
-        raise HTTPException(422, "We couldn't read this statement. If it's a genuine CAS, try downloading it again.")
+        raise HTTPException(422, "This file took too long to read. Try the Excel or CSV version of the statement.")
+    except Exception as e:  # never echo file contents back
+        log.warning("statement read crashed: %s", type(e).__name__)
+        raise HTTPException(422, "Kosh couldn't read this file. Upload your broker's or fund app's holdings statement as Excel, CSV or PDF.")
     finally:
         del data
 
     uid = str(u["_id"])
     now = datetime.now(UTC)
-    existing = await db.portfolios.find_one({"_id": uid}, {"is_demo": 1}) or {}
-    update: dict = {"$set": {parsed["family"]: {"meta": parsed["meta"], "holdings": parsed["holdings"], "uploaded_at": now}, "updated_at": now, "is_demo": False}}
-    if existing.get("is_demo"):  # real data replaces the sample entirely
-        update["$unset"] = {"rta" if parsed["family"] == "demat" else "demat": ""}
-    if parsed.get("investor"):
-        update["$set"]["investor"] = parsed["investor"]
+    p = await db.portfolios.find_one({"_id": uid}) or {}
+    accounts = [] if p.get("is_demo") else list(p.get("accounts") or [])
+    key = parsed.key()
+    old = next((a for a in accounts if a.get("key") == key), None)
+    if not old and len(accounts) >= MAX_ACCOUNTS:
+        raise HTTPException(409, f"You can add up to {MAX_ACCOUNTS} accounts. Remove one you no longer use first.")
+    acc_id = old["id"] if old else secrets.token_hex(5)
+    label = parsed.label()
+    if not old and any(a.get("label") == label for a in accounts):
+        label = f"{label} ({sum(1 for a in accounts if a.get('label', '').startswith(label)) + 1})"
+    elif old:
+        label = old.get("label") or label
+    today = (now + timedelta(hours=5, minutes=30)).date().isoformat()
+    holdings = imports.to_holdings(parsed, label, acc_id, today)
+    matched = await prices.match_funds(holdings["mf"])
+    if holdings["us"]:
+        rate = await prices.usd_inr()  # kept with the holdings in case the rate source is down later
+        for x in holdings["us"]:
+            x["fx"] = rate
+    unpriced = [s for s in holdings["stocks"] if not s.get("isin") and s.get("symbol")]
+    if unpriced:
+        by_sym = await prices.isins_for_symbols([s["symbol"] for s in unpriced])
+        for s in unpriced:
+            s["isin"] = by_sym.get(s["symbol"])
+    for m in holdings["mf"]:  # ids follow the ISIN once it's known, so a fund is the same holding in every upload
+        if m.get("isin"):
+            m["id"] = f"mf:{m['isin']}:{m.get('folio') or acc_id}"
+    acc = {
+        "id": acc_id,
+        "key": key,
+        "label": label,
+        "broker": parsed.broker,
+        "kind": parsed.kind,
+        "filename": parsed.filename,
+        "as_of": parsed.as_of or today,
+        "uploaded_at": now,
+        "counts": {k: len(v) for k, v in holdings.items()},
+        "total": parsed.statement_total,
+        "currency": parsed.currency,
+        "unmatched_funds": sum(1 for m in holdings["mf"] if not m.get("isin")),
+        "holdings": holdings,
+    }
+    accounts = [a for a in accounts if a.get("key") != key] + [acc]
+    update: dict = {"$set": {"accounts": accounts, "updated_at": now, "is_demo": False}}
+    if p.get("is_demo"):
+        update["$unset"] = {"rta": "", "demat": ""}  # real data replaces the sample entirely
     await db.portfolios.update_one({"_id": uid}, update, upsert=True)
     # warm the fund-facts cache now, so the first dashboard load already has expense ratios and categories
-    fund_isins = [m.get("isin") for m in parsed["holdings"].get("mf") or [] if m.get("isin")]
+    fund_isins = [m.get("isin") for m in holdings["mf"] if m.get("isin")]
     if fund_isins:
         _background.add(t := asyncio.create_task(enrich.fund_meta(fund_isins, budget=45)))
         t.add_done_callback(_background.discard)
-    meta = parsed["meta"]
-    return {"statement": {**meta, "source_label": FRIENDLY_SOURCE.get(meta["source"], meta["source"])}}
+    log.info("statement read: kind=%s rows=%s matched_funds=%s replaced=%s", parsed.kind, sum(acc["counts"].values()), matched, bool(old))
+    return {"account": normalize.public(acc), "replaced": bool(old)}
 
 
-@app.delete("/api/statements/{family}")
-async def remove_statement(family: str, u: dict = Depends(current_user)):
-    if family not in {"rta", "demat"}:
-        raise HTTPException(404, "Not found")
-    await db.portfolios.update_one({"_id": str(u["_id"])}, {"$unset": {family: ""}})
-    return {"removed": family}
+@app.delete("/api/statements/{account_id}")
+async def remove_statement(account_id: str, u: dict = Depends(current_user)):
+    uid = str(u["_id"])
+    if account_id in normalize.LEGACY:
+        await db.portfolios.update_one({"_id": uid}, {"$unset": {account_id: ""}})
+        return {"removed": account_id}
+    res = await db.portfolios.update_one({"_id": uid}, {"$pull": {"accounts": {"id": account_id}}})
+    if not res.modified_count:
+        raise HTTPException(404, "That account isn't in your portfolio")
+    return {"removed": account_id}
 
 
 @app.post("/api/demo")
 async def load_demo(u: dict = Depends(current_user)):
     uid = str(u["_id"])
-    current = await db.portfolios.find_one({"_id": uid}, {"is_demo": 1, "rta": 1, "demat": 1}) or {}
-    if (current.get("rta") or current.get("demat")) and not current.get("is_demo"):
-        raise HTTPException(409, "You already have your own statement loaded. Remove it first to try the sample.")
-    demo = demo_portfolio()
+    current = await db.portfolios.find_one({"_id": uid}) or {}
+    if normalize.uploads(current) and not current.get("is_demo"):
+        raise HTTPException(409, "You already have your own statements loaded. Remove them first to try the sample.")
     now = datetime.now(UTC)
-    for fam in demo.values():
-        fam["uploaded_at"] = now
-    await db.portfolios.replace_one({"_id": uid}, {"_id": uid, **demo, "is_demo": True, "investor": "Sample Investor", "updated_at": now}, upsert=True)
+    accounts = demo_portfolio()
+    for a in accounts:
+        a["uploaded_at"] = now
+    await db.portfolios.replace_one({"_id": uid}, {"_id": uid, "accounts": accounts, "is_demo": True, "investor": "Sample Investor", "updated_at": now}, upsert=True)
     return {"loaded": True}
 
 
@@ -330,30 +359,22 @@ async def _fresh_prices():
         log.warning("price refresh still running; using cached prices")
 
 
-def _statements(p: dict) -> list[dict]:
-    out = []
-    for fam in ("rta", "demat"):
-        if p.get(fam):
-            meta = p[fam].get("meta") or {}
-            out.append({**meta, "family": fam, "source_label": FRIENDLY_SOURCE.get(meta.get("source"), meta.get("source")), "uploaded_at": p[fam].get("uploaded_at")})
-    return out
-
-
 @app.get("/api/portfolio")
 async def get_portfolio(u: dict = Depends(current_user)):
     p = await db.portfolios.find_one({"_id": str(u["_id"])})
-    if not p or not (p.get("rta") or p.get("demat")):
+    accs = normalize.uploads(p or {})
+    if not accs:
         return {"empty": True}
     await _fresh_prices()
-    statements = _statements(p)
-    summary = await analytics.summarize(merged(p), statements)
+    summary = await analytics.summarize(normalize.merged(p), accs)
     m = await db.meta.find_one({"_id": "prices"}) or {}
+    fx = await db.meta.find_one({"_id": "fx"}) or {}
     return {
         "empty": False,
         "is_demo": bool(p.get("is_demo")),
         "investor": p.get("investor"),
-        "statements": statements,
-        "prices_updated": {"funds": m.get("amfi_at"), "stocks": m.get("nse_at")},
+        "uploads": [normalize.public(a) for a in accs],
+        "prices_updated": {"funds": m.get("amfi_at"), "stocks": m.get("nse_at"), "fx": fx.get("at")},
         **summary,
     }
 
@@ -361,7 +382,7 @@ async def get_portfolio(u: dict = Depends(current_user)):
 @app.get("/api/portfolio/funds/{fund_id:path}")
 async def fund_detail(fund_id: str, u: dict = Depends(current_user)):
     p = await db.portfolios.find_one({"_id": str(u["_id"])})
-    fund = next((m for m in merged(p or {}).get("mf", []) if m["id"] == fund_id), None) if p else None
+    fund = next((m for m in normalize.merged(p or {}).get("mf", []) if m["id"] == fund_id), None) if p else None
     if not fund:
         raise HTTPException(404, "Fund not found")
     return {"transactions": sorted(fund.get("transactions") or [], key=lambda t: t["date"], reverse=True)}
@@ -370,12 +391,13 @@ async def fund_detail(fund_id: str, u: dict = Depends(current_user)):
 @app.get("/api/portfolio/export.csv")
 async def export_csv(u: dict = Depends(current_user)):
     p = await db.portfolios.find_one({"_id": str(u["_id"])})
-    if not p or not (p.get("rta") or p.get("demat")):
+    accs = normalize.uploads(p or {})
+    if not accs:
         raise HTTPException(404, "Nothing to export yet")
-    s = await analytics.summarize(merged(p), _statements(p))
+    s = await analytics.summarize(normalize.merged(p), accs)
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Type", "Name", "ISIN", "Symbol", "Account / folio", "Units/Qty", "Price", "Price date", "Value", "Invested", "Expense ratio %"])
+    w.writerow(["Type", "Name", "ISIN / ticker", "Symbol", "Account / folio", "Units/Qty", "Price", "Price date", "Value (₹)", "Invested (₹)", "Expense ratio %"])
     for m in s["holdings"]["mf"]:
         er = (m.get("meta") or {}).get("expense_ratio")
         for lot in m["lots"]:
@@ -385,9 +407,12 @@ async def export_csv(u: dict = Depends(current_user)):
             w.writerow(["Mutual fund" if m.get("plan") != "etf" else "ETF", m["name"], m.get("isin"), "", where, lot.get("units"), m.get("price"), m.get("price_date"), lot.get("value"), lot.get("cost") or "", round(er * 100, 2) if er is not None else ""])
     for x in s["holdings"]["stocks"]:
         for lot in x["lots"]:
-            w.writerow(["Stock", x["name"], x.get("isin"), x.get("symbol"), lot.get("account") or "", lot.get("qty"), x.get("price"), x.get("price_date"), lot.get("value"), "", ""])
+            w.writerow(["Stock", x["name"], x.get("isin"), x.get("symbol"), lot.get("account") or "", lot.get("qty"), x.get("price"), x.get("price_date"), lot.get("value"), lot.get("cost") or "", ""])
+    for x in s["holdings"]["us"]:
+        for lot in x["lots"]:
+            w.writerow(["US stock", x["name"], x.get("symbol"), x.get("symbol"), lot.get("account") or "", lot.get("qty"), f"${x.get('price_usd')}" if x.get("price_usd") else "", x.get("price_date"), lot.get("value"), lot.get("cost") or "", ""])
     for b in s["holdings"]["bonds"]:
-        w.writerow(["Bond", b["name"], b.get("isin"), "", b["qty"], "", b.get("as_of"), b["value"], "", ""])
+        w.writerow(["Bond", b["name"], b.get("isin"), "", b.get("account") or "", b["qty"], "", b.get("as_of"), b["value"], b.get("cost") or "", ""])
     return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="kosh-portfolio.csv"'})
 
 

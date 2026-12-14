@@ -10,6 +10,7 @@ portfolios = db.portfolios  # one document per user (_id = user id)
 prices = db.prices  # latest price per ISIN (mutual funds from AMFI, stocks from NSE)
 meta = db.meta  # bookkeeping, e.g. when prices were last refreshed
 plan_gaps = db.plan_gaps  # cached 1-year Direct vs Regular return gaps
+us_prices = db.us_prices  # latest US close per ticker (free, delayed)
 
 
 async def ensure_indexes() -> None:

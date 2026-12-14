@@ -306,3 +306,173 @@ async def direct_isins(regular_isins: list[str]) -> dict[str, str]:
         if direct:
             out[reg["_id"]] = direct["_id"]
     return out
+
+
+# ---------------- fund name -> ISIN (holdings sheets that list funds by name only) ----------------
+_fund_index: tuple[datetime, dict[tuple[str, str | None, str], list[dict]], dict[str, list[dict]]] | None = None
+_FILLER = re.compile(r"\b(fund|scheme|the|of|plan|an|open ended|etf fof)\b")
+
+
+def fund_key(name: str) -> str:
+    """'HDFC Flexi Cap Direct Plan Growth' and 'HDFC Flexi Cap Fund' -> 'hdfcflexicap'; 'Mid Cap' == 'Midcap'."""
+    b = scheme_base(name).replace("&", " and ")
+    b = _FILLER.sub(" ", b)
+    return re.sub(r"[^a-z0-9]", "", b)
+
+
+def _option_of(name: str) -> str:
+    t = name.lower()
+    if not re.search(r"growth|idcw|dividend|bonus|payout|reinvest", t):
+        return "growth"  # platforms often leave it out; growth is by far the most common
+    return option_key(name)
+
+
+async def _funds_by_key() -> tuple[dict[tuple[str, str | None, str], list[dict]], dict[str, list[dict]]]:
+    global _fund_index
+    now = datetime.now(UTC)
+    if _fund_index and now - _fund_index[0] < timedelta(hours=6) and _fund_index[1]:
+        return _fund_index[1], _fund_index[2]
+    idx: dict[tuple[str, str | None, str], list[dict]] = {}
+    by_key: dict[str, list[dict]] = {}
+    async for d in db.prices.find({"kind": "mf"}, {"name": 1, "plan": 1, "option": 1, "amc": 1, "price": 1}):
+        k = fund_key(d.get("name") or "")
+        row = {"isin": d["_id"], "name": d.get("name"), "amc": d.get("amc") or "", "price": d.get("price")}
+        idx.setdefault((k, d.get("plan"), d.get("option") or ""), []).append(row)
+        by_key.setdefault(k, []).append(row)
+    _fund_index = (now, idx, by_key)
+    return idx, by_key
+
+
+def _closest_nav(rows: list[dict], nav: float | None) -> dict | None:
+    """AMFI leaves Plan and Option blank for some schemes; the NAV the statement shows tells them apart."""
+    if not nav or nav <= 0:
+        return None
+    priced = [r for r in rows if r.get("price")]
+    if not priced:
+        return None
+    best = min(priced, key=lambda r: abs(r["price"] - nav))
+    return best if abs(best["price"] - nav) / nav <= 0.04 else None
+
+
+async def match_funds(items: list[dict]) -> int:
+    """Fill in `isin` on funds that only have a name, from the AMFI list. Returns how many matched."""
+    todo = [m for m in items if not m.get("isin") and m.get("name")]
+    if not todo:
+        return 0
+    idx, by_key = await _funds_by_key()
+    if not idx:
+        return 0
+    keys_by_po: dict[tuple[str | None, str], list[str]] = {}
+    for k, plan, opt in idx:
+        keys_by_po.setdefault((plan, opt), []).append(k)
+    import difflib
+
+    hit = 0
+    for m in todo:
+        name = m["name"]
+        key, opt = fund_key(name), _option_of(name)
+        plans = ["direct"] if "direct" in name.lower() else ["regular", None]  # platforms drop the word 'Regular'
+        found = None
+        for plan in plans:
+            rows = idx.get((key, plan, opt))
+            if not rows:
+                near = difflib.get_close_matches(key, keys_by_po.get((plan, opt), []), n=1, cutoff=0.9)
+                rows = idx.get((near[0], plan, opt)) if near else None
+            if rows:
+                amc = (m.get("amc") or "").lower().split(" ")[0]
+                found = _closest_nav(rows, m.get("nav")) if len(rows) > 1 else None
+                found = found or next((r for r in rows if amc and amc in r["amc"].lower()), rows[0])
+                break
+        if not found:
+            keys = [key] if key in by_key else difflib.get_close_matches(key, list(by_key), n=1, cutoff=0.9)
+            found = _closest_nav(by_key.get(keys[0], []) if keys else [], m.get("nav"))
+        if found:
+            m["isin"] = found["isin"]
+            hit += 1
+    return hit
+
+
+async def isins_for_symbols(symbols: list[str]) -> dict[str, str]:
+    """NSE symbol -> ISIN, for broker sheets that only print the trading symbol."""
+    syms = list({s.upper() for s in symbols if s})
+    if not syms:
+        return {}
+    out = {}
+    async for d in db.prices.find({"kind": "stock", "symbol": {"$in": syms}}, {"symbol": 1}):
+        out[d["symbol"]] = d["_id"]
+    return out
+
+
+# ---------------- US stocks (free, delayed) ----------------
+YAHOO_CHART = ("https://query2.finance.yahoo.com/v8/finance/chart/{sym}?range=5d&interval=1d", "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=5d&interval=1d")
+FX_URL = "https://api.frankfurter.dev/v1/latest?base=USD&symbols=INR"
+US_EVERY = timedelta(hours=4)
+
+
+async def usd_inr() -> float | None:
+    """Rupees per dollar: the ECB reference rate (via frankfurter.dev, free), cached for a few hours."""
+    m = await db.meta.find_one({"_id": "fx"}) or {}
+    now = datetime.now(UTC)
+    if m.get("usd_inr") and m.get("at") and now - m["at"] < US_EVERY:
+        return m["usd_inr"]
+    if settings.fetch_prices:
+        try:
+            async with httpx.AsyncClient(timeout=6, headers={"User-Agent": UA}) as client:
+                r = await client.get(FX_URL)
+                rate = float(r.json()["rates"]["INR"])
+                await db.meta.update_one({"_id": "fx"}, {"$set": {"usd_inr": rate, "at": now, "date": r.json().get("date")}}, upsert=True)
+                return rate
+        except Exception as e:
+            log.info("fx failed: %s", type(e).__name__)
+    return m.get("usd_inr")
+
+
+async def _yahoo(client: httpx.AsyncClient, sym: str) -> dict | None:
+    for url in YAHOO_CHART:  # one host sometimes answers 429 while the other works
+        r = await client.get(url.format(sym=sym.replace(".", "-")))
+        if r.status_code == 200:
+            break
+    else:
+        return None
+    res = (r.json().get("chart") or {}).get("result") or []
+    if not res:
+        return None
+    meta = res[0].get("meta") or {}
+    closes = [c for c in ((res[0].get("indicators") or {}).get("quote") or [{}])[0].get("close") or [] if c]
+    price = meta.get("regularMarketPrice") or (closes[-1] if closes else None)
+    if not price:
+        return None
+    prev = closes[-2] if len(closes) >= 2 else meta.get("chartPreviousClose")
+    ts = meta.get("regularMarketTime")
+    day = datetime.fromtimestamp(ts, UTC).date().isoformat() if ts else None
+    return {"price": float(price), "prev_price": float(prev) if prev else None, "date": day, "name": meta.get("longName") or meta.get("shortName")}
+
+
+async def us_quotes(symbols: list[str], budget: float = 6.0) -> dict[str, dict]:
+    """Latest US close per ticker. Cached in Mongo; a slow or missing source just means the statement's price is used."""
+    syms = sorted({s.upper() for s in symbols if s})
+    if not syms:
+        return {}
+    now = datetime.now(UTC)
+    cached = {d["_id"]: d async for d in db.us_prices.find({"_id": {"$in": syms}})}
+    stale = [s for s in syms if not cached.get(s) or now - cached[s]["at"] >= US_EVERY]
+    if stale and settings.fetch_prices:
+        sem = asyncio.Semaphore(6)
+
+        async def one(client: httpx.AsyncClient, s: str):
+            async with sem:
+                try:
+                    q = await _yahoo(client, s)
+                except Exception:
+                    q = None
+                if q:
+                    doc = {**q, "at": now}
+                    cached[s] = {"_id": s, **doc}
+                    await db.us_prices.update_one({"_id": s}, {"$set": doc}, upsert=True)
+
+        try:
+            async with httpx.AsyncClient(timeout=8, headers={"User-Agent": "Kosh/1.0"}) as client:  # Yahoo throttles browser-like agents harder
+                await asyncio.wait_for(asyncio.gather(*(one(client, s) for s in stale)), timeout=budget)
+        except (asyncio.TimeoutError, Exception) as e:
+            log.info("us quotes partly failed: %s", type(e).__name__)
+    return {s: cached[s] for s in syms if s in cached}

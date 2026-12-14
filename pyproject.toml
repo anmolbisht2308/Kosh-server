@@ -8,12 +8,12 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "bcrypt>=5.0.0",
-    "casparser>=1.4.1",
     "fastapi>=0.165.0",
     "httpx>=0.28.1",
     "openpyxl>=3.1.5",
     "pyjwt>=2.15.1",
     "pymongo>=4.20.1",
+    "pypdfium2>=5.15.2",
     "python-multipart>=0.0.34",
     "uvicorn[standard]>=0.54.0",
 ]

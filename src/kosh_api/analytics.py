@@ -13,7 +13,6 @@ from datetime import UTC, date, datetime, timedelta
 
 from . import enrich, exposure, prices
 from .db import db
-from .normalize import statement_gaps
 
 
 # ---------------- XIRR ----------------
@@ -144,8 +143,37 @@ async def value_holdings(h: dict) -> dict:
                 item["day_change"] = round(s["qty"] * (p["price"] - p["prev_price"]), 2)
         else:
             item["price_date"] = s.get("as_of")
+        if item.get("cost"):
+            item["gain"] = round(item["value"] - item["cost"], 2)
         stocks_out.append(item)
-    return {"mf": mf_out, "stocks": stocks_out, "bonds": h["bonds"], "nps": h["nps"], "_raw_mf": h["mf"]}
+
+    us_out = []
+    if h.get("us"):
+        fx = await prices.usd_inr()
+        quotes = await prices.us_quotes([u["symbol"] for u in h["us"]])
+        for u in h["us"]:
+            q = quotes.get(u["symbol"])
+            item = dict(u)
+            rate = fx or u.get("fx") or 0.0
+            item["asset"] = "us"
+            item["fx"] = rate
+            if q and (not u.get("as_of") or not q.get("date") or q["date"] >= u["as_of"]):
+                item["price_usd"] = q["price"]
+                item["price_date"] = q.get("date")
+                if q.get("prev_price"):
+                    item["day_change"] = round(u["qty"] * (q["price"] - q["prev_price"]) * rate, 2)
+            else:
+                item["price_date"] = u.get("as_of")
+            if item.get("name", "").upper() == u["symbol"] and q and q.get("name"):
+                item["name"] = q["name"]
+            item["value_usd"] = round(u["qty"] * (item.get("price_usd") or 0.0), 4) if item.get("price_usd") else u.get("value_usd") or 0.0
+            item["value"] = round(item["value_usd"] * rate, 2)
+            item["price"] = round((item.get("price_usd") or 0.0) * rate, 4) or None
+            if u.get("cost_usd"):
+                item["cost"] = round(u["cost_usd"] * rate, 2)  # at today's rate: the statement gives dollars only
+                item["gain"] = round(item["value"] - item["cost"], 2)
+            us_out.append(item)
+    return {"mf": mf_out, "stocks": stocks_out, "us": us_out, "bonds": h["bonds"], "nps": h["nps"], "_raw_mf": h["mf"]}
 
 
 def fund_xirr(item: dict, today: date) -> float | None:
@@ -175,10 +203,11 @@ def portfolio_xirr(raw_mf: list[dict], valued_mf: list[dict], today: date) -> fl
 
 
 # ---------------- summary + insights ----------------
-ASSET_LABEL = {"stocks": "Stocks", "equity": "Equity funds", "international": "International funds", "debt": "Debt funds", "hybrid": "Hybrid funds", "gold": "Gold & silver", "bonds": "Bonds", "nps": "NPS"}
+ASSET_LABEL = {"stocks": "Stocks", "us": "US stocks", "equity": "Equity funds", "international": "International funds", "debt": "Debt funds", "hybrid": "Hybrid funds", "gold": "Gold & silver", "bonds": "Bonds", "nps": "NPS"}
 
 
 async def summarize(holdings: dict, statements: list[dict]) -> dict:
+    """`statements` are the uploaded accounts (see normalize.uploads)."""
     v = await value_holdings(holdings)
     today = (datetime.now(UTC) + timedelta(hours=5, minutes=30)).date()
 
@@ -198,16 +227,19 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
 
     funds = enrich.consolidate(v["mf"], "mf")
     stocks = enrich.consolidate(v["stocks"], "stock")
+    us = enrich.consolidate(v["us"], "us")
     total_mf = sum(m["value"] for m in funds)
     total_st = sum(s["value"] for s in stocks)
+    total_us = sum(x["value"] for x in us)
     total_bonds = sum(b["value"] for b in v["bonds"])
     total_nps = (v["nps"] or {}).get("value", 0.0)
-    total = total_mf + total_st + total_bonds + total_nps
+    total = total_mf + total_st + total_us + total_bonds + total_nps
 
     alloc: dict[str, float] = defaultdict(float)
     for m in funds:
         alloc[m["asset"]] += m["value"]
     alloc["stocks"] += total_st
+    alloc["us"] += total_us
     alloc["bonds"] += total_bonds
     alloc["nps"] += total_nps
     allocation = [{"key": k, "label": ASSET_LABEL.get(k, k.title()), "value": round(val, 2), "share": (val / total if total else 0)} for k, val in alloc.items() if val > 0]
@@ -215,26 +247,29 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
 
     # by account: what each broker / the folios hold today
     acct: dict[str, dict] = {}
-    for pos in funds + stocks:
+    kind_of = {s["id"]: s.get("kind") for s in statements}
+    for pos in funds + stocks + us:
         for lot in pos["lots"]:
             label = lot.get("account") or "Mutual fund folios"
-            a_ = acct.setdefault(label, {"label": label, "value": 0.0, "count": 0})
+            a_ = acct.setdefault(label, {"label": label, "value": 0.0, "count": 0, "kind": kind_of.get(lot.get("account_id") or "")})
             a_["value"] += lot.get("value") or 0
             a_["count"] += 1
-    stmt_acc = {a["label"]: a for s in statements for a in s.get("accounts") or []}
     accounts = []
     for label, a_ in acct.items():
-        st = stmt_acc.get(label) or {}
-        accounts.append({"label": label, "kind": st.get("kind") or ("folios" if "folio" in label.lower() else "demat"), "value": round(a_["value"], 2), "count": a_["count"], "statement": st.get("statement")})
+        kind = a_["kind"] or ("folios" if "folio" in label.lower() else "demat")
+        accounts.append({"label": label, "kind": "folios" if kind == "mf" else kind, "value": round(a_["value"], 2), "count": a_["count"], "statement": None})
     accounts.sort(key=lambda a: -a["value"])
 
     known_cost = [m for m in funds if m.get("cost")]
     invested = sum(m["cost"] for m in known_cost)
     cost_value = sum(sum(l.get("value") or 0 for l in m["lots"] if l.get("cost")) for m in known_cost)
-    day_change = sum(x.get("day_change", 0.0) for x in funds + stocks)
+    day_change = sum(x.get("day_change", 0.0) for x in funds + stocks + us)
+    st_cost = [x for x in stocks + us if x.get("cost")]
+    st_invested = sum(x["cost"] for x in st_cost)
+    st_cost_value = sum(sum(l.get("value") or 0 for l in x["lots"] if l.get("cost")) for x in st_cost)
 
     # movers today, by rupees
-    movers = sorted((x for x in funds + stocks if x.get("day_change")), key=lambda x: -abs(x["day_change"]))[:8]
+    movers = sorted((x for x in funds + stocks + us if x.get("day_change")), key=lambda x: -abs(x["day_change"]))[:8]
 
     # statement history (12 months on CDSL/NSDL statements) + today's live value
     hist_map: dict[str, float] = {}
@@ -267,12 +302,13 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
         x["sector"], x["cap"] = r.get("industry"), r.get("cap")
     look = await exposure.compute(funds, stocks)
 
-    insights = await build_insights({**v, "mf": funds, "stocks": stocks}, total, statements, today, fees)
-    at_statement = sum(m.get("value") or 0.0 for m in holdings["mf"] + holdings["stocks"] + holdings["bonds"]) + total_nps
+    insights = await build_insights({**v, "mf": funds, "stocks": stocks, "us": us}, total, statements, today, fees)
+    fx = (us[0].get("fx") if us else None) or 0.0
+    at_statement = sum(m.get("value") or 0.0 for m in holdings["mf"] + holdings["stocks"] + holdings["bonds"]) + total_nps + sum((x.get("value_usd") or 0.0) * fx for x in holdings.get("us") or [])
     return {
         "total": round(total, 2),
         "statement_value": round(at_statement, 2),
-        "statement_date": max((s.get("period_to") or "" for s in statements), default="") or None,
+        "statement_date": max((s.get("as_of") or "" for s in statements), default="") or None,
         "day_change": round(day_change, 2),
         "day_change_pct": round(day_change / (total - day_change), 5) if total - day_change else None,
         "mf": {
@@ -285,6 +321,8 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
             "lots": len(v["mf"]),
         },
         "stocks": {"value": round(total_st, 2), "count": len(stocks), "lots": len(v["stocks"])},
+        "us": {"value": round(total_us, 2), "count": len(us), "lots": len(v["us"]), "usd_inr": fx or None, "value_usd": round(sum(x.get("value_usd") or 0 for x in us), 2)},
+        "equity_gain": {"invested": round(st_invested, 2), "invested_value": round(st_cost_value, 2), "gain": round(st_cost_value - st_invested, 2), "cost_known_for": len(st_cost)},
         "xirr": portfolio_xirr(v["_raw_mf"], v["mf"], today),
         "allocation": allocation,
         "accounts": accounts,
@@ -292,7 +330,7 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
         "movers": [{"id": x["id"], "name": x["name"], "kind": x.get("kind"), "day_change": x["day_change"], "value": x["value"]} for x in movers],
         "costs": fees,
         "exposure": look,
-        "holdings": {"mf": funds, "stocks": stocks, "bonds": v["bonds"], "nps": v["nps"]},
+        "holdings": {"mf": funds, "stocks": stocks, "us": us, "bonds": v["bonds"], "nps": v["nps"]},
         "insights": insights,
     }
 
@@ -301,18 +339,6 @@ async def build_insights(v: dict, total: float, statements: list[dict], today: d
     out: list[dict] = []
     if total <= 0:
         return out
-
-    # 0. the statement prints a total per account; say so if we itemised less than it shows
-    gaps = [g for s in statements for g in statement_gaps(s.get("accounts") or [])]
-    if gaps:
-        missing = sum(g["gap"] for g in gaps)
-        out.append({
-            "id": "statement-gap",
-            "tone": "warn",
-            "title": f"₹{abs(missing):,.0f} on your statement isn't itemised here",
-            "body": "Your statement's own account totals don't match the holdings Kosh could read line by line, so the totals here are lower than they should be. The accounts below are the ones affected.",
-            "rows": [{"name": g["label"], "value": g["gap"]} for g in gaps],
-        })
 
     # 1. Regular plans: the extra expense ratio, in rupees a year (expense ratios from the fund's own disclosure)
     regular = [m for m in v["mf"] if m.get("plan") == "regular" and m["value"] > 0]
@@ -330,7 +356,7 @@ async def build_insights(v: dict, total: float, statements: list[dict], today: d
         out.append({"id": "regular-plans", "tone": "info", "title": f"{len(regular)} Regular plan{'s' if len(regular) > 1 else ''} in your funds", "body": "Regular plans include a distributor commission. The Direct plan of the same fund has a lower expense ratio.", "rows": [{"name": m["name"], "value": m["value"]} for m in regular]})
 
     # 1b. the same holding sitting in more than one place
-    split = [x for x in v["mf"] + v["stocks"] if len(x.get("lots") or []) > 1]
+    split = [x for x in v["mf"] + v["stocks"] + v.get("us", []) if len(x.get("lots") or []) > 1]
     if split:
         out.append({
             "id": "split-holdings",
@@ -341,7 +367,7 @@ async def build_insights(v: dict, total: float, statements: list[dict], today: d
         })
 
     # 2. one stock or fund holding a big share of everything
-    every = [(x["name"], x["value"]) for x in v["mf"] + v["stocks"]]
+    every = [(x["name"], x["value"]) for x in v["mf"] + v["stocks"] + v.get("us", [])]
     every.sort(key=lambda t: -t[1])
     if every and every[0][1] / total >= 0.25 and len(every) > 1:
         out.append({"id": "concentration", "tone": "warn", "title": f"{every[0][0]} is {every[0][1] / total:.0%} of everything", "body": "A single holding this large means its ups and downs drive your whole portfolio.", "rows": []})
@@ -349,7 +375,7 @@ async def build_insights(v: dict, total: float, statements: list[dict], today: d
         st_total = sum(s["value"] for s in v["stocks"])
         top5 = sum(s["value"] for s in sorted(v["stocks"], key=lambda s: -s["value"])[:5])
         if st_total and len(v["stocks"]) > 5:
-            out.append({"id": "stock-top5", "tone": "info", "title": f"Your top 5 stocks are {top5 / st_total:.0%} of your shares", "body": f"You hold {len(v['stocks'])} stocks in demat.", "rows": []})
+            out.append({"id": "stock-top5", "tone": "info", "title": f"Your top 5 stocks are {top5 / st_total:.0%} of your Indian shares", "body": f"You hold {len(v['stocks'])} Indian stocks across your demat accounts.", "rows": []})
 
     # 3. several funds in the same category usually hold many of the same shares
     by_cat: dict[str, dict[str, str]] = defaultdict(dict)
@@ -361,8 +387,14 @@ async def build_insights(v: dict, total: float, statements: list[dict], today: d
         if len(funds_in) >= 3:
             out.append({"id": f"same-category:{cat}", "tone": "info", "title": f"{len(funds_in)} funds in {cat}", "body": "Funds in the same category often own many of the same companies, so holding several adds less variety than it seems.", "rows": [{"name": n} for n in sorted(funds_in.values())]})
 
-    # 4. statement too old for live prices to cover new purchases
-    last = max((s.get("period_to") or "" for s in statements), default="")
-    if last and (today - date.fromisoformat(last)).days > 45:
-        out.append({"id": "stale", "tone": "info", "title": "Your statement is over 45 days old", "body": "Prices are live, but anything you bought or sold since then isn't counted. Upload a fresh CAS to bring it up to date.", "rows": []})
+    # 4. statements too old for live prices to cover new purchases
+    old = [s for s in statements if s.get("as_of") and (today - date.fromisoformat(s["as_of"])).days > 45]
+    if old:
+        out.append({
+            "id": "stale",
+            "tone": "info",
+            "title": f"{len(old)} of your statements {'is' if len(old) == 1 else 'are'} over 45 days old",
+            "body": "Prices are live, but anything you bought or sold since then isn't counted. Download a fresh holdings statement from that app and upload it; it replaces the old one.",
+            "rows": [{"name": s["label"], "detail": f"as of {s['as_of']}"} for s in old],
+        })
     return out

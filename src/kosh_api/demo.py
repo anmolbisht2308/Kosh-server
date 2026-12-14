@@ -1,4 +1,4 @@
-"""A realistic sample portfolio (real ISINs, made-up investor) so people can try Kosh without a statement.
+"""A realistic sample portfolio (real ISINs and tickers, made-up investor) so people can try Kosh without a statement.
 
 Units are chosen so values land near the NAVs of late 2026; live prices take over when available.
 """
@@ -30,7 +30,21 @@ def _fund(fid: str, name: str, isin: str, amfi: str, amc: str, folio: str, plan:
     }
 
 
-def demo_portfolio(today: date | None = None) -> dict:
+def _account(acc_id: str, label: str, broker: str, kind: str, as_of: str, holdings: dict, currency: str = "INR") -> dict:
+    for k in ("mf", "stocks", "bonds", "us"):
+        holdings.setdefault(k, [])
+        for x in holdings[k]:
+            x["account"], x["account_id"] = label, acc_id
+    total = sum(x.get("value") or 0 for k in ("mf", "stocks", "bonds") for x in holdings[k]) + sum(x.get("value_usd") or 0 for x in holdings["us"])
+    return {
+        "id": acc_id, "key": f"demo-{acc_id}", "label": label, "broker": broker, "kind": kind, "filename": f"Sample {label}",
+        "as_of": as_of, "counts": {k: len(v) for k, v in holdings.items()}, "total": round(total, 2), "currency": currency, "unmatched_funds": 0,
+        "holdings": holdings,
+    }
+
+
+def demo_portfolio(today: date | None = None) -> list[dict]:
+    """Three sample accounts: mutual fund folios with SIP history, an Indian demat and a US stocks account."""
     today = today or date.today()
     as_of = (today - timedelta(days=3)).isoformat()
     s36 = today - timedelta(days=30 * 36)
@@ -44,20 +58,25 @@ def demo_portfolio(today: date | None = None) -> dict:
         _fund("mf:INF179K01XD8:DEMO6", "HDFC Corporate Bond Fund - Direct Plan - Growth", "INF179K01XD8", "118987", "HDFC Mutual Fund", "DEMO6", "direct", s24, 12, 10000, 32.0, 35.3, as_of),
     ]
     stocks_raw = [
-        ("INE002A01018", "RELIANCE", "Reliance Industries Ltd", 40, 1351.0),
-        ("INE040A01034", "HDFCBANK", "HDFC Bank Ltd", 120, 817.8),
-        ("INE467B01029", "TCS", "Tata Consultancy Services Ltd", 15, 2460.0),
-        ("INE009A01021", "INFY", "Infosys Ltd", 30, 1103.4),
-        ("INE154A01025", "ITC", "ITC Ltd", 200, 301.0),
-        ("INE090A01021", "ICICIBANK", "ICICI Bank Ltd", 25, 1585.5),
-        ("INE397D01024", "BHARTIARTL", "Bharti Airtel Ltd", 10, 2128.5),
+        ("INE002A01018", "RELIANCE", "Reliance Industries Ltd", 40, 1351.0, 1180.0),
+        ("INE040A01034", "HDFCBANK", "HDFC Bank Ltd", 120, 817.8, 760.0),
+        ("INE467B01029", "TCS", "Tata Consultancy Services Ltd", 15, 2460.0, 3400.0),
+        ("INE009A01021", "INFY", "Infosys Ltd", 30, 1103.4, 1450.0),
+        ("INE154A01025", "ITC", "ITC Ltd", 200, 301.0, 330.0),
+        ("INE090A01021", "ICICIBANK", "ICICI Bank Ltd", 25, 1585.5, 1050.0),
+        ("INE397D01024", "BHARTIARTL", "Bharti Airtel Ltd", 10, 2128.5, 1200.0),
     ]
     stocks = [
-        {"id": f"eq:{isin}:demo", "kind": "stock", "name": name, "isin": isin, "symbol": sym, "qty": float(q), "price": p, "value": round(q * p, 2), "account": "Demo broker ••4821", "as_of": as_of}
-        for isin, sym, name, q, p in stocks_raw
+        {"id": f"eq:{isin}:demo", "kind": "stock", "name": name, "isin": isin, "symbol": sym, "qty": float(q), "price": p, "value": round(q * p, 2), "cost": round(q * avg, 2), "as_of": as_of}
+        for isin, sym, name, q, p, avg in stocks_raw
     ]
-    period = {"period_from": (today - timedelta(days=33)).isoformat(), "period_to": as_of}
-    return {
-        "rta": {"meta": {"source": "CAMS", "family": "rta", "detailed": True, "filename": "Sample CAMS statement", **period, "counts": {"mf": len(mf)}}, "holdings": {"mf": mf, "stocks": [], "bonds": [], "nps": None}},
-        "demat": {"meta": {"source": "CDSL", "family": "demat", "detailed": False, "filename": "Sample CDSL eCAS", **period, "counts": {"stocks": len(stocks)}}, "holdings": {"mf": [], "stocks": stocks, "bonds": [], "nps": None}},
-    }
+    us_raw = [("VOO", "Vanguard S&P 500 ETF", 1.5, 640.0, 560.0), ("AAPL", "Apple", 2.0, 270.0, 215.0), ("MSFT", "Microsoft", 1.0, 480.0, 410.0)]
+    us = [
+        {"id": f"us:{sym}:demous", "kind": "us", "name": name, "symbol": sym, "qty": q, "price_usd": p, "value_usd": round(q * p, 2), "cost_usd": round(q * avg, 2), "fx": 88.0, "as_of": as_of}
+        for sym, name, q, p, avg in us_raw
+    ]
+    return [
+        _account("demomf", "Sample fund app mutual funds", "Sample fund app", "mf", as_of, {"mf": mf}),
+        _account("demoeq", "Sample broker ••4821", "Sample broker", "demat", as_of, {"stocks": stocks}),
+        _account("demous", "Sample US broker ••7310", "Sample US broker", "us", as_of, {"us": us}, "USD"),
+    ]

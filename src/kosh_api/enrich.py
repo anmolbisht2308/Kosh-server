@@ -183,7 +183,7 @@ def consolidate(items: list[dict], kind: str) -> list[dict]:
     """Same ISIN in several demat accounts / folios -> one position with a per-account breakdown in `lots`."""
     groups: dict[str, list[dict]] = defaultdict(list)
     for x in items:
-        groups[x.get("isin") or x["id"]].append(x)
+        groups[x.get("isin") or (x.get("symbol") if kind == "us" else None) or x["id"]].append(x)
     out = []
     for key, lots in groups.items():
         first = max(lots, key=lambda x: x.get("value") or 0)
@@ -191,13 +191,14 @@ def consolidate(items: list[dict], kind: str) -> list[dict]:
         value = sum(x.get("value") or 0 for x in lots)
         costs = [x.get("cost") for x in lots]
         known = [c for c in costs if c]
-        pos = {k: v for k, v in first.items() if k not in ("id", "account", "folio", "held_in", "cost", "gain", "transactions")}
+        pos = {k: v for k, v in first.items() if k not in ("id", "account", "account_id", "folio", "held_in", "cost", "gain", "transactions")}
         pos.update(
             {
-                "id": f"{'mf' if kind == 'mf' else 'eq'}:{key}",
+                "id": f"{ {'mf': 'mf', 'us': 'us'}.get(kind, 'eq')}:{key}",
                 qty_key: round(sum(x.get(qty_key) or 0 for x in lots), 4),
                 "value": round(value, 2),
                 "day_change": round(sum(x.get("day_change") or 0 for x in lots), 2),
+                **({"value_usd": round(sum(x.get("value_usd") or 0 for x in lots), 4)} if kind == "us" else {}),
                 "cost": round(sum(known), 2) if known else None,
                 "cost_complete": bool(known) and len(known) == len(lots),
                 "held_in": sorted({x.get("held_in") or "demat" for x in lots}),
@@ -205,6 +206,7 @@ def consolidate(items: list[dict], kind: str) -> list[dict]:
                     {
                         "id": x["id"],
                         "account": x.get("account") or ("Mutual fund folio" if x.get("held_in") == "folio" else None),
+                        "account_id": x.get("account_id"),
                         "held_in": x.get("held_in") or "demat",
                         "folio": x.get("folio"),
                         qty_key: x.get(qty_key),
@@ -212,6 +214,7 @@ def consolidate(items: list[dict], kind: str) -> list[dict]:
                         "value": x.get("value"),
                         "cost": x.get("cost"),
                         "has_transactions": x.get("has_transactions", False),
+                        **({"value_usd": x.get("value_usd"), "price_usd": x.get("price_usd")} if kind == "us" else {}),
                     }
                     for x in sorted(lots, key=lambda x: -(x.get("value") or 0))
                 ],
@@ -261,40 +264,3 @@ def costs(funds: list[dict], metas: dict[str, dict], direct_twins: dict[str, dic
         "ten_year_cost": round(yearly * 10),
         "rows": sorted(rows, key=lambda r: -r["yearly"]),
     }
-
-
-# ---------------- statement history (CDSL/NSDL print 12 months of portfolio value) ----------------
-_MONTHS = {m: i + 1 for i, m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])}
-
-
-def history_from_text(text: str) -> list[dict]:
-    """'Nov 2025 6,13,128.59 …' rows of the 'Portfolio Valuation for Year' table -> [{month: '2025-11', value}]."""
-    out: dict[str, float] = {}
-    for m in re.finditer(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s-]+(20\d\d)\s+([\d,]+\.\d{2})", text):
-        key = f"{m.group(2)}-{_MONTHS[m.group(1)]:02d}"
-        try:
-            out.setdefault(key, float(m.group(3).replace(",", "")))
-        except ValueError:
-            continue
-    return [{"month": k, "value": v} for k, v in sorted(out.items())][-24:]
-
-
-def mix_from_text(text: str) -> dict[str, float]:
-    """The statement's own asset-class table (Equity, Mutual Fund Folios, Mutual Funds Held in Demat Form, …)."""
-    out = {}
-    for label, key in (("Equity", "equity"), ("Mutual Fund Folios", "mf_folios"), ("Mutual Funds Held in Demat Form", "mf_demat"), ("Corporate Bonds", "bonds"), ("Government Securities", "gsec"), ("National Pension System", "nps")):
-        m = re.search(rf"^{re.escape(label)}\s+([\d,]+\.\d{{1,2}})\s+[\d.]+\s*$", text, flags=re.M)
-        if m:
-            out[key] = float(m.group(1).replace(",", ""))
-    return out
-
-
-def pdf_text(data: bytes, password: str) -> str:
-    """Plain text of the first pages (where the summary tables are). Never stored."""
-    import pypdfium2 as pdfium
-
-    doc = pdfium.PdfDocument(data, password=password or None)
-    try:
-        return "\n".join(doc[i].get_textpage().get_text_range() for i in range(min(len(doc), 5)))
-    finally:
-        doc.close()
