@@ -27,7 +27,7 @@ It is **not investment advice** and never recommends what to buy or sell.
 | Login | Email + password, with a one-time **recovery code** instead of password-reset emails | Free, no email service |
 | Database | MongoDB Atlas free tier (M0) | Free |
 | API hosting | Google Cloud Run (scales to zero) | Free tier at small scale |
-| Website | Netlify | Free tier |
+| Website | Cloudflare Workers static assets (the Next.js static export) | Free, unlimited requests |
 
 There is no SMS, payment gateway, paid market data or email service.
 
@@ -36,7 +36,7 @@ There is no SMS, payment gateway, paid market data or email service.
 ```
 kosh/
   api/   Python 3.13 · FastAPI · openpyxl · pypdfium2 · MongoDB  → Cloud Run
-  web/   Next.js 16 · React 19 · Tailwind 4            → Netlify
+  web/   Next.js 16 · React 19 · Tailwind 4            → Cloudflare Workers
 ```
 
 **API** (`api/src/kosh_api/`)
@@ -99,8 +99,8 @@ This saves screenshots of every screen, popup and menu (phone and desktop) to `w
    ./deploy/gcp.sh
    ```
    It creates the secrets, deploys to Cloud Run in Mumbai, and schedules a price refresh every 4 hours.
-3. **Website:** connect the `web` repo to Netlify. `netlify.toml` is already there. Set `NEXT_PUBLIC_API_URL` to the Cloud Run URL from step 2.
-4. **Connect them:** run `./deploy/gcp.sh` again with `WEB_ORIGIN=https://<your Netlify or custom domain>`, so the browser is allowed to call the API.
+3. **Website:** `cd web && ./deploy/cloudflare.sh`. It builds the static site against the live API (`NEXT_PUBLIC_API_URL`, defaulting to the Cloud Run URL) and deploys the `kosh` Worker, which serves kosh.anmolbisht.com and kosh.anmolbisht.workers.dev (see `web/wrangler.jsonc`).
+4. **Connect them:** run `./deploy/gcp.sh` again with `WEB_ORIGIN=https://<your domain>` (kept in `deploy/.env.deploy`), so the browser is allowed to call the API.
 
 ## Known limits
 
