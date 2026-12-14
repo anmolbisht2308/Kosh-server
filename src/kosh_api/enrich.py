@@ -183,7 +183,7 @@ def consolidate(items: list[dict], kind: str) -> list[dict]:
     """Same ISIN in several demat accounts / folios -> one position with a per-account breakdown in `lots`."""
     groups: dict[str, list[dict]] = defaultdict(list)
     for x in items:
-        groups[x.get("isin") or (x.get("symbol") if kind == "us" else None) or x["id"]].append(x)
+        groups[x.get("isin") or (x.get("symbol") if kind == "us" else x.get("coin") if kind == "crypto" else None) or x["id"]].append(x)
     out = []
     for key, lots in groups.items():
         first = max(lots, key=lambda x: x.get("value") or 0)
@@ -191,10 +191,12 @@ def consolidate(items: list[dict], kind: str) -> list[dict]:
         value = sum(x.get("value") or 0 for x in lots)
         costs = [x.get("cost") for x in lots]
         known = [c for c in costs if c]
-        pos = {k: v for k, v in first.items() if k not in ("id", "account", "account_id", "folio", "held_in", "cost", "gain", "transactions")}
+        pos = {k: v for k, v in first.items() if k not in ("id", "account", "account_id", "folio", "held_in", "cost", "gain", "transactions", "network", "network_name")}
+        if kind == "crypto":
+            pos["networks"] = sorted({x.get("network_name") or "" for x in lots} - {""})
         pos.update(
             {
-                "id": f"{ {'mf': 'mf', 'us': 'us'}.get(kind, 'eq')}:{key}",
+                "id": f"{ {'mf': 'mf', 'us': 'us', 'crypto': 'cr'}.get(kind, 'eq')}:{key}",
                 qty_key: round(sum(x.get(qty_key) or 0 for x in lots), 4),
                 "value": round(value, 2),
                 "day_change": round(sum(x.get("day_change") or 0 for x in lots), 2),
@@ -215,6 +217,7 @@ def consolidate(items: list[dict], kind: str) -> list[dict]:
                         "cost": x.get("cost"),
                         "has_transactions": x.get("has_transactions", False),
                         **({"value_usd": x.get("value_usd"), "price_usd": x.get("price_usd")} if kind == "us" else {}),
+                        **({"network": x.get("network_name"), "symbol": x.get("symbol")} if kind == "crypto" else {}),
                     }
                     for x in sorted(lots, key=lambda x: -(x.get("value") or 0))
                 ],

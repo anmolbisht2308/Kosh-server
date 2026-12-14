@@ -206,3 +206,34 @@ def test_accounts_also_read_as_old_statements():
     s = as_statement(a)
     assert s["family"] == "abc" and s["source_label"] == "Zerodha ••1234" and s["period_to"] == "2026-12-01"
     assert s["counts"] == {"stocks": 2}
+
+
+# ---------------- crypto wallets ----------------
+def test_wallet_addresses_are_classified_and_secrets_refused():
+    import pytest
+    from kosh_api.crypto import WalletError, classify, short
+
+    assert classify("0xAbCdEf0123456789abcdef0123456789ABCDEF01") == ("evm", "0xabcdef0123456789abcdef0123456789abcdef01")
+    assert classify("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq")[0] == "btc"
+    assert classify("1BoatSLRHtKNngkdXEeobR76b53LETtpyT")[0] == "btc"
+    assert classify("So11111111111111111111111111111111111111112")[0] == "sol"
+    assert short("0xabcdef0123456789abcdef0123456789abcdef01") == "0xabcd…ef01"
+    for bad, says in [("vitalik.eth", ".eth"), (" ".join(["word"] * 12), "recovery phrase"), ("0x1234", "isn't a wallet"), ("1BoatSLRHtKNngkdXEeobR76b53LETtpyX", "isn't a wallet")]:
+        with pytest.raises(WalletError, match=says):
+            classify(bad)
+
+
+def test_coins_merge_across_wallets_and_networks():
+    from kosh_api.enrich import consolidate
+
+    lots = [
+        {"id": "cr:ethereum:ethereum:w1", "kind": "crypto", "coin": "ethereum", "symbol": "ETH", "name": "Ether", "network_name": "Ethereum", "qty": 1.0, "value": 300000.0, "account": "MetaMask 0xabcd…ef01", "account_id": "w1"},
+        {"id": "cr:ethereum:base:w1", "kind": "crypto", "coin": "ethereum", "symbol": "ETH", "name": "Ether", "network_name": "Base", "qty": 0.5, "value": 150000.0, "account": "MetaMask 0xabcd…ef01", "account_id": "w1"},
+        {"id": "cr:bitcoin:bitcoin:w2", "kind": "crypto", "coin": "bitcoin", "symbol": "BTC", "name": "Bitcoin", "network_name": "Bitcoin", "qty": 0.01, "value": 43000.0, "account": "Bitcoin wallet", "account_id": "w2"},
+    ]
+    out = consolidate(lots, "crypto")
+    eth = next(x for x in out if x["id"] == "cr:ethereum")
+    assert eth["qty"] == 1.5 and eth["value"] == 450000.0
+    assert eth["networks"] == ["Base", "Ethereum"]
+    assert [l["network"] for l in eth["lots"]] == ["Ethereum", "Base"]
+    assert "network_name" not in eth and "account_id" not in eth

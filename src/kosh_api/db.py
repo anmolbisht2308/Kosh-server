@@ -11,6 +11,7 @@ prices = db.prices  # latest price per ISIN (mutual funds from AMFI, stocks from
 meta = db.meta  # bookkeeping, e.g. when prices were last refreshed
 plan_gaps = db.plan_gaps  # cached 1-year Direct vs Regular return gaps
 us_prices = db.us_prices  # latest US close per ticker (free, delayed)
+crypto_balances = db.crypto_balances  # last on-chain read per wallet address (public data, 10-minute cache)
 
 
 async def ensure_indexes() -> None:

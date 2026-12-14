@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
-from . import analytics, db, enrich, imports, normalize, prices
+from . import analytics, crypto, db, enrich, imports, normalize, prices
 from .config import settings
 from .demo import demo_portfolio
 from .security import (
@@ -111,6 +111,12 @@ class RecoverIn(BaseModel):
     email: str = Field(max_length=254)
     recovery_code: str = Field(max_length=40)
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class WalletIn(BaseModel):
+    address: str = Field(min_length=1, max_length=120)
+    label: str | None = Field(default=None, max_length=40)
+    source: str | None = Field(default=None, max_length=20)  # "metamask" when connected, else pasted
 
 
 class PasswordIn(BaseModel):
@@ -317,6 +323,69 @@ async def upload_statement(request: Request, file: UploadFile = File(...), passw
     return {"account": normalize.public(acc), "statement": normalize.as_statement(acc), "replaced": bool(old)}
 
 
+# ---------------- crypto wallets (watch-only) ----------------
+@app.post("/api/wallets", status_code=201)
+async def add_wallet(body: WalletIn, u: dict = Depends(current_user)):
+    """A public wallet address becomes an account. Kosh reads its balances from the blockchain; it never
+    sees keys and can't move anything. The address itself is never logged."""
+    upload_limiter.check(f"upload:{u['_id']}")
+    try:
+        family, address = crypto.classify(body.address)
+    except crypto.WalletError as e:
+        raise HTTPException(422, str(e))
+    uid = str(u["_id"])
+    now = datetime.now(UTC)
+    p = await db.portfolios.find_one({"_id": uid}) or {}
+    accounts = [] if p.get("is_demo") else list(p.get("accounts") or [])
+    key = crypto.key_for(family, address)
+    old = next((a for a in accounts if a.get("key") == key), None)
+    if not old and len(accounts) >= MAX_ACCOUNTS:
+        raise HTTPException(409, f"You can add up to {MAX_ACCOUNTS} accounts. Remove one you no longer use first.")
+    acc_id = old["id"] if old else secrets.token_hex(5)
+    app_name = "MetaMask" if body.source == "metamask" and family == "evm" else {"evm": "Wallet", "btc": "Bitcoin wallet", "sol": "Solana wallet"}[family]
+    label = (body.label or "").strip() or (old or {}).get("label") or f"{app_name} {crypto.short(address)}"
+    wallet = {"id": acc_id, "key": key, "label": label, "family": family, "address": address}
+    try:
+        items = await asyncio.wait_for(crypto.read_wallet(wallet), timeout=25)
+    except crypto.WalletError as e:
+        raise HTTPException(502, str(e))
+    except asyncio.TimeoutError:
+        raise HTTPException(502, "The blockchain took too long to answer. Try again in a minute.")
+    await db.crypto_balances.replace_one({"_id": key}, {"_id": key, "at": now.timestamp(), "items": items}, upsert=True)
+    px = await crypto.quotes([x["coin"] for x in items])
+    total = round(sum(x["qty"] * px[x["coin"]]["price"] for x in items if x["coin"] in px), 2)
+    acc = {
+        **wallet,
+        "broker": app_name,
+        "kind": "crypto",
+        "network": crypto.FAMILY_NAME[family],
+        "filename": None,
+        "as_of": None,  # live: there is no statement date
+        "uploaded_at": now,
+        "counts": {"crypto": len({x["coin"] for x in items})},
+        "total": total,
+        "currency": "INR",
+        "unmatched_funds": 0,
+        "holdings": {"crypto": items},
+    }
+    accounts = [a for a in accounts if a.get("key") != key] + [acc]
+    update: dict = {"$set": {"accounts": accounts, "updated_at": now, "is_demo": False}}
+    if p.get("is_demo"):
+        update["$unset"] = {"rta": "", "demat": ""}
+    await db.portfolios.update_one({"_id": uid}, update, upsert=True)
+    log.info("wallet added: family=%s coins=%s replaced=%s", family, acc["counts"]["crypto"], bool(old))
+    return {"account": normalize.public(acc), "statement": normalize.as_statement(acc), "replaced": bool(old)}
+
+
+async def _with_live_crypto(p: dict) -> dict:
+    """The portfolio with each wallet's holdings swapped for a fresh (≤10 min old) on-chain read."""
+    wallets = [a for a in p.get("accounts") or [] if a.get("kind") == "crypto"]
+    if not wallets:
+        return p
+    live = await crypto.live_holdings(wallets)
+    return {**p, "accounts": [{**a, "holdings": {"crypto": live.get(a["id"], [])}} if a.get("kind") == "crypto" else a for a in p["accounts"]]}
+
+
 @app.delete("/api/statements/{account_id}")
 async def remove_statement(account_id: str, u: dict = Depends(current_user)):
     uid = str(u["_id"])
@@ -359,6 +428,14 @@ async def _fresh_prices():
         log.warning("price refresh still running; using cached prices")
 
 
+def _live_total(acc: dict, summary: dict) -> dict:
+    """A wallet's total is what it holds now, not what it held when it was added."""
+    if acc.get("kind") != "crypto":
+        return acc
+    total = sum(lot.get("value") or 0 for x in summary["holdings"].get("crypto") or [] for lot in x["lots"] if lot.get("account_id") == acc["id"])
+    return {**acc, "total": round(total, 2)}
+
+
 @app.get("/api/portfolio")
 async def get_portfolio(u: dict = Depends(current_user)):
     p = await db.portfolios.find_one({"_id": str(u["_id"])})
@@ -366,6 +443,8 @@ async def get_portfolio(u: dict = Depends(current_user)):
     if not accs:
         return {"empty": True}
     await _fresh_prices()
+    p = await _with_live_crypto(p)
+    accs = normalize.uploads(p)
     summary = await analytics.summarize(normalize.merged(p), accs)
     m = await db.meta.find_one({"_id": "prices"}) or {}
     fx = await db.meta.find_one({"_id": "fx"}) or {}
@@ -373,7 +452,7 @@ async def get_portfolio(u: dict = Depends(current_user)):
         "empty": False,
         "is_demo": bool(p.get("is_demo")),
         "investor": p.get("investor"),
-        "uploads": [normalize.public(a) for a in accs],
+        "uploads": [_live_total(normalize.public(a), summary) for a in accs],
         "statements": [normalize.as_statement(a) for a in accs],
         "prices_updated": {"funds": m.get("amfi_at"), "stocks": m.get("nse_at"), "fx": fx.get("at")},
         **summary,
@@ -395,7 +474,8 @@ async def export_csv(u: dict = Depends(current_user)):
     accs = normalize.uploads(p or {})
     if not accs:
         raise HTTPException(404, "Nothing to export yet")
-    s = await analytics.summarize(normalize.merged(p), accs)
+    p = await _with_live_crypto(p)
+    s = await analytics.summarize(normalize.merged(p), normalize.uploads(p))
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["Type", "Name", "ISIN / ticker", "Symbol", "Account / folio", "Units/Qty", "Price", "Price date", "Value (₹)", "Invested (₹)", "Expense ratio %"])
@@ -412,6 +492,10 @@ async def export_csv(u: dict = Depends(current_user)):
     for x in s["holdings"]["us"]:
         for lot in x["lots"]:
             w.writerow(["US stock", x["name"], x.get("symbol"), x.get("symbol"), lot.get("account") or "", lot.get("qty"), f"${x.get('price_usd')}" if x.get("price_usd") else "", x.get("price_date"), lot.get("value"), lot.get("cost") or "", ""])
+    for x in s["holdings"]["crypto"]:
+        for lot in x["lots"]:
+            where = " · ".join(filter(None, [lot.get("account"), lot.get("network")]))
+            w.writerow(["Crypto", x["name"], x.get("coin"), x.get("symbol"), where, f"{lot.get('qty') or 0:.10f}".rstrip("0").rstrip("."), x.get("price"), (x.get("price_date") or "")[:10], lot.get("value"), "", ""])
     for b in s["holdings"]["bonds"]:
         w.writerow(["Bond", b["name"], b.get("isin"), "", b.get("account") or "", b["qty"], "", b.get("as_of"), b["value"], b.get("cost") or "", ""])
     return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="kosh-portfolio.csv"'})

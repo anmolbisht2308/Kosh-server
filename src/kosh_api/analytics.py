@@ -11,7 +11,7 @@ import re
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 
-from . import enrich, exposure, prices
+from . import crypto, enrich, exposure, prices
 from .db import db
 
 
@@ -173,7 +173,26 @@ async def value_holdings(h: dict) -> dict:
                 item["cost"] = round(u["cost_usd"] * rate, 2)  # at today's rate: the statement gives dollars only
                 item["gain"] = round(item["value"] - item["cost"], 2)
             us_out.append(item)
-    return {"mf": mf_out, "stocks": stocks_out, "us": us_out, "bonds": h["bonds"], "nps": h["nps"], "_raw_mf": h["mf"]}
+    coins_out = []
+    if h.get("crypto"):
+        px = await crypto.quotes([c["coin"] for c in h["crypto"]])
+        for c in h["crypto"]:
+            q = px.get(c["coin"])
+            if not q:
+                continue  # no market price: not counted (keeps airdropped junk and dead tokens out of totals)
+            item = dict(c)
+            item["asset"] = "crypto"
+            item["price"] = q["price"]
+            item["price_date"] = (datetime.fromtimestamp(q["at"], UTC) + timedelta(hours=5, minutes=30)).date().isoformat() if q.get("at") else None
+            item["price_source"] = "coingecko"
+            item["value"] = round(c["qty"] * q["price"], 2)
+            if item["value"] < 1:
+                continue  # dust
+            chg = q.get("change_pct")
+            if chg is not None and chg > -100:
+                item["day_change"] = round(item["value"] * chg / (100 + chg), 2)
+            coins_out.append(item)
+    return {"mf": mf_out, "stocks": stocks_out, "us": us_out, "crypto": coins_out, "bonds": h["bonds"], "nps": h["nps"], "_raw_mf": h["mf"]}
 
 
 def fund_xirr(item: dict, today: date) -> float | None:
@@ -203,7 +222,7 @@ def portfolio_xirr(raw_mf: list[dict], valued_mf: list[dict], today: date) -> fl
 
 
 # ---------------- summary + insights ----------------
-ASSET_LABEL = {"stocks": "Stocks", "us": "US stocks", "equity": "Equity funds", "international": "International funds", "debt": "Debt funds", "hybrid": "Hybrid funds", "gold": "Gold & silver", "bonds": "Bonds", "nps": "NPS"}
+ASSET_LABEL = {"stocks": "Stocks", "us": "US stocks", "crypto": "Crypto", "equity": "Equity funds", "international": "International funds", "debt": "Debt funds", "hybrid": "Hybrid funds", "gold": "Gold & silver", "bonds": "Bonds", "nps": "NPS"}
 
 
 async def summarize(holdings: dict, statements: list[dict]) -> dict:
@@ -228,18 +247,21 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
     funds = enrich.consolidate(v["mf"], "mf")
     stocks = enrich.consolidate(v["stocks"], "stock")
     us = enrich.consolidate(v["us"], "us")
+    coins = enrich.consolidate(v["crypto"], "crypto")
     total_mf = sum(m["value"] for m in funds)
     total_st = sum(s["value"] for s in stocks)
     total_us = sum(x["value"] for x in us)
+    total_crypto = sum(x["value"] for x in coins)
     total_bonds = sum(b["value"] for b in v["bonds"])
     total_nps = (v["nps"] or {}).get("value", 0.0)
-    total = total_mf + total_st + total_us + total_bonds + total_nps
+    total = total_mf + total_st + total_us + total_crypto + total_bonds + total_nps
 
     alloc: dict[str, float] = defaultdict(float)
     for m in funds:
         alloc[m["asset"]] += m["value"]
     alloc["stocks"] += total_st
     alloc["us"] += total_us
+    alloc["crypto"] += total_crypto
     alloc["bonds"] += total_bonds
     alloc["nps"] += total_nps
     allocation = [{"key": k, "label": ASSET_LABEL.get(k, k.title()), "value": round(val, 2), "share": (val / total if total else 0)} for k, val in alloc.items() if val > 0]
@@ -248,12 +270,16 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
     # by account: what each broker / the folios hold today
     acct: dict[str, dict] = {}
     kind_of = {s["id"]: s.get("kind") for s in statements}
-    for pos in funds + stocks + us:
+    for pos in funds + stocks + us + coins:
         for lot in pos["lots"]:
             label = lot.get("account") or "Mutual fund folios"
             a_ = acct.setdefault(label, {"label": label, "value": 0.0, "count": 0, "kind": kind_of.get(lot.get("account_id") or "")})
             a_["value"] += lot.get("value") or 0
-            a_["count"] += 1
+            if pos.get("kind") == "crypto":  # one coin on several networks of a wallet is still one coin
+                a_.setdefault("coins", set()).add(pos["id"])
+                a_["count"] = len(a_["coins"])
+            else:
+                a_["count"] += 1
     accounts = []
     for label, a_ in acct.items():
         kind = a_["kind"] or ("folios" if "folio" in label.lower() else "demat")
@@ -263,13 +289,13 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
     known_cost = [m for m in funds if m.get("cost")]
     invested = sum(m["cost"] for m in known_cost)
     cost_value = sum(sum(l.get("value") or 0 for l in m["lots"] if l.get("cost")) for m in known_cost)
-    day_change = sum(x.get("day_change", 0.0) for x in funds + stocks + us)
+    day_change = sum(x.get("day_change", 0.0) for x in funds + stocks + us + coins)
     st_cost = [x for x in stocks + us if x.get("cost")]
     st_invested = sum(x["cost"] for x in st_cost)
     st_cost_value = sum(sum(l.get("value") or 0 for l in x["lots"] if l.get("cost")) for x in st_cost)
 
     # movers today, by rupees
-    movers = sorted((x for x in funds + stocks + us if x.get("day_change")), key=lambda x: -abs(x["day_change"]))[:8]
+    movers = sorted((x for x in funds + stocks + us + coins if x.get("day_change")), key=lambda x: -abs(x["day_change"]))[:8]
 
     # statement history (12 months on CDSL/NSDL statements) + today's live value
     hist_map: dict[str, float] = {}
@@ -302,13 +328,13 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
         x["sector"], x["cap"] = r.get("industry"), r.get("cap")
     look = await exposure.compute(funds, stocks)
 
-    insights = await build_insights({**v, "mf": funds, "stocks": stocks, "us": us}, total, statements, today, fees)
+    insights = await build_insights({**v, "mf": funds, "stocks": stocks, "us": us, "crypto": coins}, total, statements, today, fees)
     fx = (us[0].get("fx") if us else None) or 0.0
-    at_statement = sum(m.get("value") or 0.0 for m in holdings["mf"] + holdings["stocks"] + holdings["bonds"]) + total_nps + sum((x.get("value_usd") or 0.0) * fx for x in holdings.get("us") or [])
+    at_statement = sum(m.get("value") or 0.0 for m in holdings["mf"] + holdings["stocks"] + holdings["bonds"]) + total_nps + sum((x.get("value_usd") or 0.0) * fx for x in holdings.get("us") or []) + total_crypto
     return {
         "total": round(total, 2),
         "statement_value": round(at_statement, 2),
-        "statement_date": max((s.get("as_of") or "" for s in statements), default="") or None,
+        "statement_date": max((s.get("as_of") or "" for s in statements if s.get("kind") != "crypto"), default="") or None,
         "day_change": round(day_change, 2),
         "day_change_pct": round(day_change / (total - day_change), 5) if total - day_change else None,
         "mf": {
@@ -322,6 +348,7 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
         },
         "stocks": {"value": round(total_st, 2), "count": len(stocks), "lots": len(v["stocks"])},
         "us": {"value": round(total_us, 2), "count": len(us), "lots": len(v["us"]), "usd_inr": fx or None, "value_usd": round(sum(x.get("value_usd") or 0 for x in us), 2)},
+        "crypto": {"value": round(total_crypto, 2), "count": len(coins), "lots": len(v["crypto"]), "wallets": sum(1 for s in statements if s.get("kind") == "crypto")},
         "equity_gain": {"invested": round(st_invested, 2), "invested_value": round(st_cost_value, 2), "gain": round(st_cost_value - st_invested, 2), "cost_known_for": len(st_cost)},
         "xirr": portfolio_xirr(v["_raw_mf"], v["mf"], today),
         "allocation": allocation,
@@ -330,7 +357,7 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
         "movers": [{"id": x["id"], "name": x["name"], "kind": x.get("kind"), "day_change": x["day_change"], "value": x["value"]} for x in movers],
         "costs": fees,
         "exposure": look,
-        "holdings": {"mf": funds, "stocks": stocks, "us": us, "bonds": v["bonds"], "nps": v["nps"]},
+        "holdings": {"mf": funds, "stocks": stocks, "us": us, "crypto": coins, "bonds": v["bonds"], "nps": v["nps"]},
         "insights": insights,
     }
 
@@ -356,7 +383,7 @@ async def build_insights(v: dict, total: float, statements: list[dict], today: d
         out.append({"id": "regular-plans", "tone": "info", "title": f"{len(regular)} Regular plan{'s' if len(regular) > 1 else ''} in your funds", "body": "Regular plans include a distributor commission. The Direct plan of the same fund has a lower expense ratio.", "rows": [{"name": m["name"], "value": m["value"]} for m in regular]})
 
     # 1b. the same holding sitting in more than one place
-    split = [x for x in v["mf"] + v["stocks"] + v.get("us", []) if len(x.get("lots") or []) > 1]
+    split = [x for x in v["mf"] + v["stocks"] + v.get("us", []) if len(x.get("lots") or []) > 1]  # a coin on several networks of one wallet isn't "split"
     if split:
         out.append({
             "id": "split-holdings",
@@ -367,7 +394,7 @@ async def build_insights(v: dict, total: float, statements: list[dict], today: d
         })
 
     # 2. one stock or fund holding a big share of everything
-    every = [(x["name"], x["value"]) for x in v["mf"] + v["stocks"] + v.get("us", [])]
+    every = [(x["name"], x["value"]) for x in v["mf"] + v["stocks"] + v.get("us", []) + v.get("crypto", [])]
     every.sort(key=lambda t: -t[1])
     if every and every[0][1] / total >= 0.25 and len(every) > 1:
         out.append({"id": "concentration", "tone": "warn", "title": f"{every[0][0]} is {every[0][1] / total:.0%} of everything", "body": "A single holding this large means its ups and downs drive your whole portfolio.", "rows": []})
