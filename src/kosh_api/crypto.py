@@ -56,6 +56,7 @@ EVM: tuple[Network, ...] = (
         Token("DAI", "Dai", DAI, 18, "0x6B175474E89094C44Da98b954EedeAC495271d0F"),
         Token("WETH", "Wrapped Ether", "weth", 18, "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"),
         Token("WBTC", "Wrapped Bitcoin", "wrapped-bitcoin", 8, "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599"),
+        Token("cbBTC", "Coinbase Wrapped BTC", "coinbase-wrapped-btc", 8, "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"),
         Token("stETH", "Lido Staked Ether", "staked-ether", 18, "0xae7ab96520DE3A18E5e111B5EaAb095312D7fE84"),
         Token("LINK", "Chainlink", "chainlink", 18, "0x514910771AF9Ca656af840dff83E8264EcF986CA"),
         Token("UNI", "Uniswap", "uniswap", 18, "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984"),
@@ -83,17 +84,34 @@ EVM: tuple[Network, ...] = (
         Token("USDT", "Tether", USDT, 6, "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"),
         Token("ARB", "Arbitrum", "arbitrum", 18, "0x912CE59144191C1204E64559FE8253a0e49E6548"),
         Token("WBTC", "Wrapped Bitcoin", "wrapped-bitcoin", 8, "0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f"),
+        Token("cbBTC", "Coinbase Wrapped BTC", "coinbase-wrapped-btc", 8, "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"),
     )),
     Network("base", "Base", "https://base-rpc.publicnode.com", ETH, (
         Token("USDC", "USD Coin", USDC, 6, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+        Token("USDT", "Tether", USDT, 6, "0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2"),
         Token("cbBTC", "Coinbase Wrapped BTC", "coinbase-wrapped-btc", 8, "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"),
+        Token("WBTC", "Wrapped Bitcoin", "wrapped-bitcoin", 8, "0x0555E30da8f98308EdB960aa94C0Db47230d2B9c"),
         Token("WETH", "Wrapped Ether", "weth", 18, "0x4200000000000000000000000000000000000006"),
     )),
     Network("optimism", "Optimism", "https://optimism-rpc.publicnode.com", ETH, (
         Token("USDC", "USD Coin", USDC, 6, "0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85"),
         Token("USDT", "Tether", USDT, 6, "0x94b008aA00579c1307B0EF2c499aD98a8ce58e58"),
         Token("OP", "Optimism", "optimism", 18, "0x4200000000000000000000000000000000000042"),
+        Token("WBTC", "Wrapped Bitcoin", "wrapped-bitcoin", 8, "0x68f180fcCe6836688e9084f035309E29Bf0A2095"),
         Token("WETH", "Wrapped Ether", "weth", 18, "0x4200000000000000000000000000000000000006"),
+    )),
+    # MetaMask's own network
+    Network("linea", "Linea", "https://linea-rpc.publicnode.com", ETH, (
+        Token("USDC", "USD Coin", USDC, 6, "0x176211869cA2b568f2A7D4EE941E073a821EE1ff"),
+        Token("USDT", "Tether", USDT, 6, "0xA219439258ca9da29E9Cc4cE5596924745e12B93"),
+        Token("WBTC", "Wrapped Bitcoin", "wrapped-bitcoin", 8, "0x3aAB2285ddcDdaD8edf438C1bAB47e1a9D05a9b4"),
+        Token("WETH", "Wrapped Ether", "weth", 18, "0xe5D7C2a44FfDDf6b295A15c148167daaAf5Cf34f"),
+    )),
+    Network("avalanche", "Avalanche", "https://avalanche-c-chain-rpc.publicnode.com", Token("AVAX", "Avalanche", "avalanche-2", 18), (
+        Token("USDC", "USD Coin", USDC, 6, "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E"),
+        Token("USDT", "Tether", USDT, 6, "0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7"),
+        Token("WBTC.e", "Wrapped Bitcoin (Avalanche)", "wrapped-bitcoin", 8, "0x50b7545627a5162F82A992c33b87aDc75187B218"),
+        Token("BTC.b", "Bitcoin (Avalanche)", "bitcoin", 8, "0x152b9d0FdC40C096757F570A51E494bd4b943E50"),
     )),
 )
 
