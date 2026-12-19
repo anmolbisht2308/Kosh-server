@@ -5,6 +5,8 @@
 #
 # Private values can live in deploy/.env.deploy (git-ignored). Nothing here costs money beyond Cloud Run's
 # free tier at small scale: no paid APIs, no SMS, no payment gateway. Prices come from free AMFI and NSE files.
+# The Ask assistant switches on when GROQ_API_KEY (a free key from console.groq.com) is in deploy/.env.deploy;
+# it is kept in Secret Manager, so later runs don't need it again.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -f deploy/.env.deploy ]; then set -a; . deploy/.env.deploy; set +a; fi
@@ -41,13 +43,16 @@ if [ -n "${MONGO_URI:-}" ]; then secret kosh-mongo-uri "$MONGO_URI" update
 elif ! gcloud secrets describe kosh-mongo-uri >/dev/null 2>&1; then echo "Set MONGO_URI on the first run"; exit 1; fi
 secret kosh-jwt-secret "$(openssl rand -hex 32)"
 secret kosh-jobs-secret "$(openssl rand -hex 24)"
+if [ -n "${GROQ_API_KEY:-}" ]; then secret kosh-groq-key "$GROQ_API_KEY" update; fi
+AI_SECRETS=""
+if gcloud secrets describe kosh-groq-key >/dev/null 2>&1; then AI_SECRETS=",GROQ_API_KEY=kosh-groq-key:latest"; fi
 
 step "Building and deploying $SERVICE to Cloud Run ($REGION)"
 gcloud run deploy "$SERVICE" --source . --region "$REGION" --allow-unauthenticated \
   --service-account "$RUN_SA" \
   --set-env-vars "^@^ENV=production@WEB_ORIGIN=$WEB_ORIGIN" \
-  --set-secrets "MONGO_URI=kosh-mongo-uri:latest,JWT_SECRET=kosh-jwt-secret:latest,JOBS_SECRET=kosh-jobs-secret:latest" \
-  --memory 1Gi --cpu 1 --min-instances 0 --max-instances 2 --concurrency 20 --timeout 120
+  --set-secrets "MONGO_URI=kosh-mongo-uri:latest,JWT_SECRET=kosh-jwt-secret:latest,JOBS_SECRET=kosh-jobs-secret:latest$AI_SECRETS" \
+  --memory 1Gi --cpu 1 --min-instances 0 --max-instances 2 --concurrency 20 --timeout 300
 
 URL="$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')"
 

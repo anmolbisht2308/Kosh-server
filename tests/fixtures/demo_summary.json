@@ -1,0 +1,1079 @@
+{
+ "total": 1607938.11,
+ "statement_value": 1607938.11,
+ "statement_date": "2026-12-16",
+ "day_change": 0,
+ "day_change_pct": 0.0,
+ "mf": {
+  "value": 1090397.61,
+  "invested": 900000,
+  "invested_value": 1090397.61,
+  "gain": 190397.61,
+  "cost_known_for": 6,
+  "count": 6,
+  "lots": 6
+ },
+ "stocks": {
+  "value": 343300.5,
+  "count": 7,
+  "lots": 7
+ },
+ "us": {
+  "value": 174240.0,
+  "count": 3,
+  "lots": 3,
+  "usd_inr": 88.0,
+  "value_usd": 1980.0
+ },
+ "crypto": {
+  "value": 0,
+  "count": 0,
+  "lots": 0,
+  "wallets": 0
+ },
+ "equity_gain": {
+  "invested": 484990.0,
+  "invested_value": 517540.5,
+  "gain": 32550.5,
+  "cost_known_for": 10
+ },
+ "xirr": 0.1438,
+ "allocation": [
+  {
+   "key": "equity",
+   "label": "Equity funds",
+   "value": 1090397.61,
+   "share": 0.6781340669884365
+  },
+  {
+   "key": "stocks",
+   "label": "Stocks",
+   "value": 343300.5,
+   "share": 0.21350355331773313
+  },
+  {
+   "key": "us",
+   "label": "US stocks",
+   "value": 174240.0,
+   "share": 0.10836237969383039
+  }
+ ],
+ "breakdown": [
+  {
+   "key": "equity_in",
+   "label": "Indian equity",
+   "value": 1433698.11,
+   "share": 0.8916376203061697,
+   "invested": 1237150.0,
+   "invested_value": 1433698.11,
+   "gain": 196548.11,
+   "count": 13,
+   "cost_known": 13,
+   "day_change": 0.0,
+   "subs": [
+    {
+     "key": "equity_in:Other funds",
+     "label": "Other funds",
+     "value": 502629.26,
+     "share": 0.3125924168810204,
+     "invested": 420000.0,
+     "invested_value": 502629.26,
+     "gain": 82629.26,
+     "count": 4,
+     "cost_known": 4,
+     "day_change": 0.0,
+     "share_in_class": 0.35058235516541203
+    },
+    {
+     "key": "equity_in:Flexi Cap Fund",
+     "label": "Flexi Cap Fund",
+     "value": 461509.04,
+     "share": 0.2870191564773597,
+     "invested": 360000.0,
+     "invested_value": 461509.04,
+     "gain": 101509.04,
+     "count": 1,
+     "cost_known": 1,
+     "day_change": 0.0,
+     "share_in_class": 0.3219011288227198
+    },
+    {
+     "key": "equity_in:Stocks",
+     "label": "Stocks",
+     "value": 343300.5,
+     "share": 0.21350355331773313,
+     "invested": 337150.0,
+     "invested_value": 343300.5,
+     "gain": 6150.5,
+     "count": 7,
+     "cost_known": 7,
+     "day_change": 0.0,
+     "share_in_class": 0.2394510375688505
+    },
+    {
+     "key": "equity_in:Corporate Bond Fund",
+     "label": "Corporate Bond Fund",
+     "value": 126259.31,
+     "share": 0.07852249363005645,
+     "invested": 120000.0,
+     "invested_value": 126259.31,
+     "gain": 6259.31,
+     "count": 1,
+     "cost_known": 1,
+     "day_change": 0.0,
+     "share_in_class": 0.08806547844301754
+    }
+   ]
+  },
+  {
+   "key": "global",
+   "label": "US & global",
+   "value": 174240.0,
+   "share": 0.10836237969383039,
+   "invested": 147840.0,
+   "invested_value": 174240.0,
+   "gain": 26400.0,
+   "count": 3,
+   "cost_known": 3,
+   "day_change": 0.0,
+   "subs": [
+    {
+     "key": "global:US stocks",
+     "label": "US stocks",
+     "value": 174240.0,
+     "share": 0.10836237969383039,
+     "invested": 147840.0,
+     "invested_value": 174240.0,
+     "gain": 26400.0,
+     "count": 3,
+     "cost_known": 3,
+     "day_change": 0.0,
+     "share_in_class": 1.0
+    }
+   ]
+  }
+ ],
+ "accounts": [
+  {
+   "label": "Sample fund app mutual funds",
+   "kind": "folios",
+   "value": 1090397.61,
+   "count": 6,
+   "statement": null
+  },
+  {
+   "label": "Sample broker \u2022\u20224821",
+   "kind": "demat",
+   "value": 343300.5,
+   "count": 7,
+   "statement": null
+  },
+  {
+   "label": "Sample US broker \u2022\u20227310",
+   "kind": "us",
+   "value": 174240.0,
+   "count": 3,
+   "statement": null
+  }
+ ],
+ "history": [],
+ "movers": [],
+ "costs": {
+  "yearly": 3664,
+  "weighted_expense_ratio": 0.00623,
+  "coverage": 0.539,
+  "switch_saving": 0,
+  "ten_year_cost": 36642,
+  "rows": [
+   {
+    "id": "mf:INF879O01027",
+    "isin": "INF879O01027",
+    "name": "Parag Parikh Flexi Cap",
+    "plan": "direct",
+    "value": 461509.04,
+    "expense_ratio": 0.0069,
+    "yearly": 3184,
+    "estimated": false
+   },
+   {
+    "id": "mf:INF179K01XD8",
+    "isin": "INF179K01XD8",
+    "name": "HDFC Corporate Bond",
+    "plan": "direct",
+    "value": 126259.31,
+    "expense_ratio": 0.0038,
+    "yearly": 480,
+    "estimated": false
+   }
+  ]
+ },
+ "exposure": {
+  "available": true,
+  "as_of": null,
+  "coverage": 0.2395,
+  "equity_value": 1433698.11,
+  "companies": [
+   {
+    "name": "HDFC Bank Ltd",
+    "isin": "INE040A01034",
+    "symbol": "HDFCBANK",
+    "value": 98136.0,
+    "share": 0.0684,
+    "direct": 98136.0,
+    "via_funds": 0.0,
+    "funds": [],
+    "sector": null,
+    "cap": null
+   },
+   {
+    "name": "ITC Ltd",
+    "isin": "INE154A01025",
+    "symbol": "ITC",
+    "value": 60200.0,
+    "share": 0.042,
+    "direct": 60200.0,
+    "via_funds": 0.0,
+    "funds": [],
+    "sector": null,
+    "cap": null
+   },
+   {
+    "name": "Reliance Industries Ltd",
+    "isin": "INE002A01018",
+    "symbol": "RELIANCE",
+    "value": 54040.0,
+    "share": 0.0377,
+    "direct": 54040.0,
+    "via_funds": 0.0,
+    "funds": [],
+    "sector": null,
+    "cap": null
+   },
+   {
+    "name": "ICICI Bank Ltd",
+    "isin": "INE090A01021",
+    "symbol": "ICICIBANK",
+    "value": 39637.5,
+    "share": 0.0276,
+    "direct": 39637.5,
+    "via_funds": 0.0,
+    "funds": [],
+    "sector": null,
+    "cap": null
+   },
+   {
+    "name": "Tata Consultancy Services Ltd",
+    "isin": "INE467B01029",
+    "symbol": "TCS",
+    "value": 36900.0,
+    "share": 0.0257,
+    "direct": 36900.0,
+    "via_funds": 0.0,
+    "funds": [],
+    "sector": null,
+    "cap": null
+   },
+   {
+    "name": "Infosys Ltd",
+    "isin": "INE009A01021",
+    "symbol": "INFY",
+    "value": 33102.0,
+    "share": 0.0231,
+    "direct": 33102.0,
+    "via_funds": 0.0,
+    "funds": [],
+    "sector": null,
+    "cap": null
+   },
+   {
+    "name": "Bharti Airtel Ltd",
+    "isin": "INE397D01024",
+    "symbol": "BHARTIARTL",
+    "value": 21285.0,
+    "share": 0.0148,
+    "direct": 21285.0,
+    "via_funds": 0.0,
+    "funds": [],
+    "sector": null,
+    "cap": null
+   }
+  ],
+  "sectors": [
+   {
+    "name": "Other",
+    "value": 343300.5,
+    "share": 1.0
+   }
+  ],
+  "market_cap": [
+   {
+    "key": "large",
+    "label": "Large cap",
+    "value": 553797.84,
+    "share": 0.3863
+   },
+   {
+    "key": "mid",
+    "label": "Mid cap",
+    "value": 293004.12,
+    "share": 0.2044
+   },
+   {
+    "key": "small",
+    "label": "Small cap",
+    "value": 117336.34,
+    "share": 0.0818
+   },
+   {
+    "key": "other",
+    "label": "Not classified",
+    "value": 469559.81,
+    "share": 0.3275
+   }
+  ],
+  "geography": [
+   {
+    "key": "india",
+    "label": "India",
+    "value": 1433698.11,
+    "share": 1.0
+   }
+  ],
+  "overlap": [],
+  "fund_categories": [],
+  "notes": [
+   "Stocks you hold directly are classified exactly, using AMFI's market-cap list and NSE's industry data.",
+   "Each fund's split is estimated from SEBI's rules for its category (a mid cap fund must keep at least 65% in mid caps), not from its latest portfolio.",
+   "Some funds don't fit a single category rule; they're shown as not classified."
+  ]
+ },
+ "holdings": {
+  "mf": [
+   {
+    "kind": "mf",
+    "name": "Parag Parikh Flexi Cap",
+    "isin": "INF879O01027",
+    "amfi": "122639",
+    "amc": "PPFAS Mutual Fund",
+    "units": 4837.621,
+    "nav": 95.4,
+    "value": 461509.04,
+    "as_of": "2026-12-16",
+    "plan": "direct",
+    "asset": "equity",
+    "category": null,
+    "statement_name": "Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+    "price": 95.4,
+    "price_date": "2026-12-16",
+    "xirr": 0.1705,
+    "has_transactions": true,
+    "meta": {
+     "short_name": "Parag Parikh Flexi Cap",
+     "name": "Parag Parikh Flexi Cap Growth Direct Plan",
+     "expense_ratio": 0.0069,
+     "expense_ratio_date": "2026-10-31",
+     "direct": true,
+     "fund_category": "Flexi Cap Fund",
+     "category": "Equity",
+     "risk": "Very High Risk",
+     "aum_cr": 161562.0,
+     "manager": "Raj Mehta; Rajeev Thakkar; Raunak Onkar; Rukun Tarachandani; Tejas Soman; Mansi Kariya; Aishwarya Dhar",
+     "start_date": "2013-05-24",
+     "returns": {
+      "1y": 0.0251,
+      "3y": 0.1151,
+      "5y": 0.1253,
+      "as_of": "2026-12-18"
+     },
+     "fund_house": "PPFAS_MF"
+    },
+    "id": "mf:INF879O01027",
+    "day_change": 0,
+    "cost": 360000,
+    "cost_complete": true,
+    "held_in": [
+     "folio"
+    ],
+    "lots": [
+     {
+      "id": "mf:INF879O01027:DEMO1",
+      "account": "Sample fund app mutual funds",
+      "account_id": "demomf",
+      "held_in": "folio",
+      "folio": "DEMO1",
+      "units": 4837.621,
+      "price": 95.4,
+      "value": 461509.04,
+      "cost": 360000,
+      "has_transactions": true
+     }
+    ],
+    "gain": 101509.04,
+    "gain_pct": 0.282
+   },
+   {
+    "kind": "mf",
+    "name": "HDFC Mid Cap Fund - Regular Plan - Growth",
+    "isin": "INF179K01CR2",
+    "amfi": "105758",
+    "amc": "HDFC Mutual Fund",
+    "units": 1136.277,
+    "nav": 208.4,
+    "value": 236800.13,
+    "as_of": "2026-12-16",
+    "plan": "regular",
+    "asset": "equity",
+    "category": null,
+    "statement_name": "HDFC Mid Cap Fund - Regular Plan - Growth",
+    "price": 208.4,
+    "price_date": "2026-12-16",
+    "xirr": 0.1891,
+    "has_transactions": true,
+    "id": "mf:INF179K01CR2",
+    "day_change": 0,
+    "cost": 180000,
+    "cost_complete": true,
+    "held_in": [
+     "folio"
+    ],
+    "lots": [
+     {
+      "id": "mf:INF179K01CR2:DEMO2",
+      "account": "Sample fund app mutual funds",
+      "account_id": "demomf",
+      "held_in": "folio",
+      "folio": "DEMO2",
+      "units": 1136.277,
+      "price": 208.4,
+      "value": 236800.13,
+      "cost": 180000,
+      "has_transactions": true
+     }
+    ],
+    "gain": 56800.13,
+    "gain_pct": 0.3156
+   },
+   {
+    "kind": "mf",
+    "name": "SBI Large Cap Fund - Regular Plan - Growth",
+    "isin": "INF200K01180",
+    "amfi": "103504",
+    "amc": "SBI Mutual Fund",
+    "units": 1387.196,
+    "nav": 96.4,
+    "value": 133725.69,
+    "as_of": "2026-12-16",
+    "plan": "regular",
+    "asset": "equity",
+    "category": null,
+    "statement_name": "SBI Large Cap Fund - Regular Plan - Growth",
+    "price": 96.4,
+    "price_date": "2026-12-16",
+    "xirr": 0.1093,
+    "has_transactions": true,
+    "id": "mf:INF200K01180",
+    "day_change": 0,
+    "cost": 120000,
+    "cost_complete": true,
+    "held_in": [
+     "folio"
+    ],
+    "lots": [
+     {
+      "id": "mf:INF200K01180:DEMO3",
+      "account": "Sample fund app mutual funds",
+      "account_id": "demomf",
+      "held_in": "folio",
+      "folio": "DEMO3",
+      "units": 1387.196,
+      "price": 96.4,
+      "value": 133725.69,
+      "cost": 120000,
+      "has_transactions": true
+     }
+    ],
+    "gain": 13725.69,
+    "gain_pct": 0.1144
+   },
+   {
+    "kind": "mf",
+    "name": "HDFC Corporate Bond",
+    "isin": "INF179K01XD8",
+    "amfi": "118987",
+    "amc": "HDFC Mutual Fund",
+    "units": 3576.751,
+    "nav": 35.3,
+    "value": 126259.31,
+    "as_of": "2026-12-16",
+    "plan": "direct",
+    "asset": "equity",
+    "category": null,
+    "statement_name": "HDFC Corporate Bond Fund - Direct Plan - Growth",
+    "price": 35.3,
+    "price_date": "2026-12-16",
+    "xirr": 0.034,
+    "has_transactions": true,
+    "meta": {
+     "short_name": "HDFC Corporate Bond",
+     "name": "HDFC Corporate Bond Growth Direct Plan",
+     "expense_ratio": 0.0038,
+     "expense_ratio_date": "2026-10-31",
+     "direct": true,
+     "fund_category": "Corporate Bond Fund",
+     "category": "Debt - Bonds",
+     "risk": "Low to Moderate Risk",
+     "aum_cr": 28722.2,
+     "manager": "Anupam Joshi; Dhruv Muchhal",
+     "start_date": "2013-01-01",
+     "returns": {
+      "1y": 0.0362,
+      "3y": 0.0663,
+      "5y": 0.061,
+      "as_of": "2026-12-18"
+     },
+     "fund_house": "HDFCMutualFund_MF"
+    },
+    "id": "mf:INF179K01XD8",
+    "day_change": 0,
+    "cost": 120000,
+    "cost_complete": true,
+    "held_in": [
+     "folio"
+    ],
+    "lots": [
+     {
+      "id": "mf:INF179K01XD8:DEMO6",
+      "account": "Sample fund app mutual funds",
+      "account_id": "demomf",
+      "held_in": "folio",
+      "folio": "DEMO6",
+      "units": 3576.751,
+      "price": 35.3,
+      "value": 126259.31,
+      "cost": 120000,
+      "has_transactions": true
+     }
+    ],
+    "gain": 6259.31,
+    "gain_pct": 0.0522
+   },
+   {
+    "kind": "mf",
+    "name": "Mirae Asset Large Cap Fund - Regular Plan - Growth",
+    "isin": "INF769K01010",
+    "amfi": "107578",
+    "amc": "Mirae Asset Mutual Fund",
+    "units": 673.063,
+    "nav": 117.3,
+    "value": 78950.29,
+    "as_of": "2026-12-16",
+    "plan": "regular",
+    "asset": "equity",
+    "category": null,
+    "statement_name": "Mirae Asset Large Cap Fund - Regular Plan - Growth",
+    "price": 117.3,
+    "price_date": "2026-12-16",
+    "xirr": 0.0925,
+    "has_transactions": true,
+    "id": "mf:INF769K01010",
+    "day_change": 0,
+    "cost": 72000,
+    "cost_complete": true,
+    "held_in": [
+     "folio"
+    ],
+    "lots": [
+     {
+      "id": "mf:INF769K01010:DEMO4",
+      "account": "Sample fund app mutual funds",
+      "account_id": "demomf",
+      "held_in": "folio",
+      "folio": "DEMO4",
+      "units": 673.063,
+      "price": 117.3,
+      "value": 78950.29,
+      "cost": 72000,
+      "has_transactions": true
+     }
+    ],
+    "gain": 6950.29,
+    "gain_pct": 0.0965
+   },
+   {
+    "kind": "mf",
+    "name": "Kotak Large Cap Fund - Regular Plan - Growth",
+    "isin": "INF174K01153",
+    "amfi": "114458",
+    "amc": "Kotak Mahindra Mutual Fund",
+    "units": 90.736,
+    "nav": 585.8,
+    "value": 53153.15,
+    "as_of": "2026-12-16",
+    "plan": "regular",
+    "asset": "equity",
+    "category": null,
+    "statement_name": "Kotak Large Cap Fund - Regular Plan - Growth",
+    "price": 585.8,
+    "price_date": "2026-12-16",
+    "xirr": 0.1027,
+    "has_transactions": true,
+    "id": "mf:INF174K01153",
+    "day_change": 0,
+    "cost": 48000,
+    "cost_complete": true,
+    "held_in": [
+     "folio"
+    ],
+    "lots": [
+     {
+      "id": "mf:INF174K01153:DEMO5",
+      "account": "Sample fund app mutual funds",
+      "account_id": "demomf",
+      "held_in": "folio",
+      "folio": "DEMO5",
+      "units": 90.736,
+      "price": 585.8,
+      "value": 53153.15,
+      "cost": 48000,
+      "has_transactions": true
+     }
+    ],
+    "gain": 5153.15,
+    "gain_pct": 0.1074
+   }
+  ],
+  "stocks": [
+   {
+    "kind": "stock",
+    "name": "HDFC Bank Ltd",
+    "isin": "INE040A01034",
+    "symbol": "HDFCBANK",
+    "qty": 120.0,
+    "price": 817.8,
+    "value": 98136.0,
+    "as_of": "2026-12-16",
+    "asset": "stocks",
+    "statement_name": "HDFC Bank Ltd",
+    "price_date": "2026-12-16",
+    "id": "eq:INE040A01034",
+    "day_change": 0,
+    "cost": 91200.0,
+    "cost_complete": true,
+    "held_in": [
+     "demat"
+    ],
+    "lots": [
+     {
+      "id": "eq:INE040A01034:demo",
+      "account": "Sample broker \u2022\u20224821",
+      "account_id": "demoeq",
+      "held_in": "demat",
+      "folio": null,
+      "qty": 120.0,
+      "price": 817.8,
+      "value": 98136.0,
+      "cost": 91200.0,
+      "has_transactions": false
+     }
+    ],
+    "gain": 6936.0,
+    "gain_pct": 0.0761,
+    "sector": null,
+    "cap": null
+   },
+   {
+    "kind": "stock",
+    "name": "ITC Ltd",
+    "isin": "INE154A01025",
+    "symbol": "ITC",
+    "qty": 200.0,
+    "price": 301.0,
+    "value": 60200.0,
+    "as_of": "2026-12-16",
+    "asset": "stocks",
+    "statement_name": "ITC Ltd",
+    "price_date": "2026-12-16",
+    "id": "eq:INE154A01025",
+    "day_change": 0,
+    "cost": 66000.0,
+    "cost_complete": true,
+    "held_in": [
+     "demat"
+    ],
+    "lots": [
+     {
+      "id": "eq:INE154A01025:demo",
+      "account": "Sample broker \u2022\u20224821",
+      "account_id": "demoeq",
+      "held_in": "demat",
+      "folio": null,
+      "qty": 200.0,
+      "price": 301.0,
+      "value": 60200.0,
+      "cost": 66000.0,
+      "has_transactions": false
+     }
+    ],
+    "gain": -5800.0,
+    "gain_pct": -0.0879,
+    "sector": null,
+    "cap": null
+   },
+   {
+    "kind": "stock",
+    "name": "Reliance Industries Ltd",
+    "isin": "INE002A01018",
+    "symbol": "RELIANCE",
+    "qty": 40.0,
+    "price": 1351.0,
+    "value": 54040.0,
+    "as_of": "2026-12-16",
+    "asset": "stocks",
+    "statement_name": "Reliance Industries Ltd",
+    "price_date": "2026-12-16",
+    "id": "eq:INE002A01018",
+    "day_change": 0,
+    "cost": 47200.0,
+    "cost_complete": true,
+    "held_in": [
+     "demat"
+    ],
+    "lots": [
+     {
+      "id": "eq:INE002A01018:demo",
+      "account": "Sample broker \u2022\u20224821",
+      "account_id": "demoeq",
+      "held_in": "demat",
+      "folio": null,
+      "qty": 40.0,
+      "price": 1351.0,
+      "value": 54040.0,
+      "cost": 47200.0,
+      "has_transactions": false
+     }
+    ],
+    "gain": 6840.0,
+    "gain_pct": 0.1449,
+    "sector": null,
+    "cap": null
+   },
+   {
+    "kind": "stock",
+    "name": "ICICI Bank Ltd",
+    "isin": "INE090A01021",
+    "symbol": "ICICIBANK",
+    "qty": 25.0,
+    "price": 1585.5,
+    "value": 39637.5,
+    "as_of": "2026-12-16",
+    "asset": "stocks",
+    "statement_name": "ICICI Bank Ltd",
+    "price_date": "2026-12-16",
+    "id": "eq:INE090A01021",
+    "day_change": 0,
+    "cost": 26250.0,
+    "cost_complete": true,
+    "held_in": [
+     "demat"
+    ],
+    "lots": [
+     {
+      "id": "eq:INE090A01021:demo",
+      "account": "Sample broker \u2022\u20224821",
+      "account_id": "demoeq",
+      "held_in": "demat",
+      "folio": null,
+      "qty": 25.0,
+      "price": 1585.5,
+      "value": 39637.5,
+      "cost": 26250.0,
+      "has_transactions": false
+     }
+    ],
+    "gain": 13387.5,
+    "gain_pct": 0.51,
+    "sector": null,
+    "cap": null
+   },
+   {
+    "kind": "stock",
+    "name": "Tata Consultancy Services Ltd",
+    "isin": "INE467B01029",
+    "symbol": "TCS",
+    "qty": 15.0,
+    "price": 2460.0,
+    "value": 36900.0,
+    "as_of": "2026-12-16",
+    "asset": "stocks",
+    "statement_name": "Tata Consultancy Services Ltd",
+    "price_date": "2026-12-16",
+    "id": "eq:INE467B01029",
+    "day_change": 0,
+    "cost": 51000.0,
+    "cost_complete": true,
+    "held_in": [
+     "demat"
+    ],
+    "lots": [
+     {
+      "id": "eq:INE467B01029:demo",
+      "account": "Sample broker \u2022\u20224821",
+      "account_id": "demoeq",
+      "held_in": "demat",
+      "folio": null,
+      "qty": 15.0,
+      "price": 2460.0,
+      "value": 36900.0,
+      "cost": 51000.0,
+      "has_transactions": false
+     }
+    ],
+    "gain": -14100.0,
+    "gain_pct": -0.2765,
+    "sector": null,
+    "cap": null
+   },
+   {
+    "kind": "stock",
+    "name": "Infosys Ltd",
+    "isin": "INE009A01021",
+    "symbol": "INFY",
+    "qty": 30.0,
+    "price": 1103.4,
+    "value": 33102.0,
+    "as_of": "2026-12-16",
+    "asset": "stocks",
+    "statement_name": "Infosys Ltd",
+    "price_date": "2026-12-16",
+    "id": "eq:INE009A01021",
+    "day_change": 0,
+    "cost": 43500.0,
+    "cost_complete": true,
+    "held_in": [
+     "demat"
+    ],
+    "lots": [
+     {
+      "id": "eq:INE009A01021:demo",
+      "account": "Sample broker \u2022\u20224821",
+      "account_id": "demoeq",
+      "held_in": "demat",
+      "folio": null,
+      "qty": 30.0,
+      "price": 1103.4,
+      "value": 33102.0,
+      "cost": 43500.0,
+      "has_transactions": false
+     }
+    ],
+    "gain": -10398.0,
+    "gain_pct": -0.239,
+    "sector": null,
+    "cap": null
+   },
+   {
+    "kind": "stock",
+    "name": "Bharti Airtel Ltd",
+    "isin": "INE397D01024",
+    "symbol": "BHARTIARTL",
+    "qty": 10.0,
+    "price": 2128.5,
+    "value": 21285.0,
+    "as_of": "2026-12-16",
+    "asset": "stocks",
+    "statement_name": "Bharti Airtel Ltd",
+    "price_date": "2026-12-16",
+    "id": "eq:INE397D01024",
+    "day_change": 0,
+    "cost": 12000.0,
+    "cost_complete": true,
+    "held_in": [
+     "demat"
+    ],
+    "lots": [
+     {
+      "id": "eq:INE397D01024:demo",
+      "account": "Sample broker \u2022\u20224821",
+      "account_id": "demoeq",
+      "held_in": "demat",
+      "folio": null,
+      "qty": 10.0,
+      "price": 2128.5,
+      "value": 21285.0,
+      "cost": 12000.0,
+      "has_transactions": false
+     }
+    ],
+    "gain": 9285.0,
+    "gain_pct": 0.7738,
+    "sector": null,
+    "cap": null
+   }
+  ],
+  "us": [
+   {
+    "kind": "us",
+    "name": "Vanguard S&P 500 ETF",
+    "symbol": "VOO",
+    "qty": 1.5,
+    "price_usd": 640.0,
+    "value_usd": 960.0,
+    "cost_usd": 840.0,
+    "fx": 88.0,
+    "as_of": "2026-12-16",
+    "asset": "us",
+    "price_date": "2026-12-16",
+    "value": 84480.0,
+    "price": 56320.0,
+    "id": "us:VOO",
+    "day_change": 0,
+    "cost": 73920.0,
+    "cost_complete": true,
+    "held_in": [
+     "demat"
+    ],
+    "lots": [
+     {
+      "id": "us:VOO:demous",
+      "account": "Sample US broker \u2022\u20227310",
+      "account_id": "demous",
+      "held_in": "demat",
+      "folio": null,
+      "qty": 1.5,
+      "price": 56320.0,
+      "value": 84480.0,
+      "cost": 73920.0,
+      "has_transactions": false,
+      "value_usd": 960.0,
+      "price_usd": 640.0
+     }
+    ],
+    "gain": 10560.0,
+    "gain_pct": 0.1429
+   },
+   {
+    "kind": "us",
+    "name": "Apple",
+    "symbol": "AAPL",
+    "qty": 2.0,
+    "price_usd": 270.0,
+    "value_usd": 540.0,
+    "cost_usd": 430.0,
+    "fx": 88.0,
+    "as_of": "2026-12-16",
+    "asset": "us",
+    "price_date": "2026-12-16",
+    "value": 47520.0,
+    "price": 23760.0,
+    "id": "us:AAPL",
+    "day_change": 0,
+    "cost": 37840.0,
+    "cost_complete": true,
+    "held_in": [
+     "demat"
+    ],
+    "lots": [
+     {
+      "id": "us:AAPL:demous",
+      "account": "Sample US broker \u2022\u20227310",
+      "account_id": "demous",
+      "held_in": "demat",
+      "folio": null,
+      "qty": 2.0,
+      "price": 23760.0,
+      "value": 47520.0,
+      "cost": 37840.0,
+      "has_transactions": false,
+      "value_usd": 540.0,
+      "price_usd": 270.0
+     }
+    ],
+    "gain": 9680.0,
+    "gain_pct": 0.2558
+   },
+   {
+    "kind": "us",
+    "name": "Microsoft",
+    "symbol": "MSFT",
+    "qty": 1.0,
+    "price_usd": 480.0,
+    "value_usd": 480.0,
+    "cost_usd": 410.0,
+    "fx": 88.0,
+    "as_of": "2026-12-16",
+    "asset": "us",
+    "price_date": "2026-12-16",
+    "value": 42240.0,
+    "price": 42240.0,
+    "id": "us:MSFT",
+    "day_change": 0,
+    "cost": 36080.0,
+    "cost_complete": true,
+    "held_in": [
+     "demat"
+    ],
+    "lots": [
+     {
+      "id": "us:MSFT:demous",
+      "account": "Sample US broker \u2022\u20227310",
+      "account_id": "demous",
+      "held_in": "demat",
+      "folio": null,
+      "qty": 1.0,
+      "price": 42240.0,
+      "value": 42240.0,
+      "cost": 36080.0,
+      "has_transactions": false,
+      "value_usd": 480.0,
+      "price_usd": 480.0
+     }
+    ],
+    "gain": 6160.0,
+    "gain_pct": 0.1707
+   }
+  ],
+  "crypto": [],
+  "bonds": [],
+  "nps": null
+ },
+ "insights": [
+  {
+   "id": "regular-plans",
+   "tone": "info",
+   "title": "4 Regular plans in your funds",
+   "body": "Regular plans include a distributor commission. The Direct plan of the same fund has a lower expense ratio.",
+   "rows": [
+    {
+     "name": "HDFC Mid Cap Fund - Regular Plan - Growth",
+     "value": 236800.13
+    },
+    {
+     "name": "SBI Large Cap Fund - Regular Plan - Growth",
+     "value": 133725.69
+    },
+    {
+     "name": "Mirae Asset Large Cap Fund - Regular Plan - Growth",
+     "value": 78950.29
+    },
+    {
+     "name": "Kotak Large Cap Fund - Regular Plan - Growth",
+     "value": 53153.15
+    }
+   ]
+  },
+  {
+   "id": "concentration",
+   "tone": "warn",
+   "title": "Parag Parikh Flexi Cap is 29% of everything",
+   "body": "A single holding this large means its ups and downs drive your whole portfolio.",
+   "rows": []
+  },
+  {
+   "id": "stock-top5",
+   "tone": "info",
+   "title": "Your top 5 stocks are 84% of your Indian shares",
+   "body": "You hold 7 Indian stocks across your demat accounts.",
+   "rows": []
+  }
+ ]
+}

@@ -6,9 +6,12 @@ import asyncio
 import csv
 import hmac
 import io
+import json
 import logging
+import os
 import re
 import secrets
+import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
@@ -16,11 +19,13 @@ from bson import ObjectId
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from typing import Literal
+
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
-from . import analytics, crypto, db, enrich, imports, normalize, prices
+from . import analytics, assistant, crypto, db, enrich, imports, llm, normalize, prices
 from .config import settings
 from .demo import demo_portfolio
 from .security import (
@@ -34,6 +39,7 @@ from .security import (
     sign_token,
     signup_limiter,
     upload_limiter,
+    RateLimiter,
 )
 
 log = logging.getLogger("kosh")
@@ -92,6 +98,7 @@ FIELD_LABELS = {
     "name": "Name",
     "recovery_code": "Recovery code",
     "file": "The file",
+    "question": "Your question",
 }
 
 
@@ -499,6 +506,105 @@ async def export_csv(u: dict = Depends(current_user)):
     for b in s["holdings"]["bonds"]:
         w.writerow(["Bond", b["name"], b.get("isin"), "", b.get("account") or "", b["qty"], "", b.get("as_of"), b["value"], b.get("cost") or "", ""])
     return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="kosh-portfolio.csv"'})
+
+
+# ---------------- the assistant ----------------
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=8000)
+
+
+class AskIn(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+
+
+AI_DAILY_LIMIT = int(os.getenv("AI_DAILY_LIMIT", "60"))
+ask_limiter = RateLimiter(limit=8, window=60)  # per user per minute; the free models allow about 10
+_ctx_cache: dict[str, tuple[float, str, assistant.Context]] = {}
+
+
+def _ist_now() -> datetime:
+    return datetime.now(UTC) + timedelta(hours=5, minutes=30)
+
+
+async def _assistant_context(u: dict) -> assistant.Context | None:
+    """The digest, search index and tools for this user's portfolio, reused for 10 minutes or until it changes."""
+    uid = str(u["_id"])
+    p = await db.portfolios.find_one({"_id": uid})
+    if not normalize.uploads(p or {}):
+        return None
+    stamp = str(p.get("updated_at"))
+    hit = _ctx_cache.get(uid)
+    if hit and hit[1] == stamp and time.monotonic() - hit[0] < 600:
+        return hit[2]
+    await _fresh_prices()
+    p = await _with_live_crypto(p)
+    summary = await analytics.summarize(normalize.merged(p), normalize.uploads(p))
+    ctx = assistant.build(summary, _ist_now().strftime("%A %d %B %Y"))
+    if len(_ctx_cache) > 200:
+        _ctx_cache.pop(min(_ctx_cache, key=lambda k: _ctx_cache[k][0]))
+    _ctx_cache[uid] = (time.monotonic(), stamp, ctx)
+    return ctx
+
+
+def _usage_key(uid: str) -> str:
+    return f"{uid}:{_ist_now().date().isoformat()}"
+
+
+@app.get("/api/ask/status")
+async def ask_status(u: dict = Depends(current_user)):
+    chain = llm.models()
+    doc = await db.ai_usage.find_one({"_id": _usage_key(str(u["_id"]))}) or {}
+    return {
+        "enabled": bool(chain),
+        "model": chain[0].label if chain else None,
+        "provider": chain[0].provider if chain else None,
+        "used": doc.get("n", 0),
+        "limit": AI_DAILY_LIMIT,
+    }
+
+
+def _sse(ev: dict) -> str:
+    return f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+
+@app.post("/api/ask")
+async def ask(body: AskIn, u: dict = Depends(current_user)):
+    """Answer one question about the user's portfolio as a stream of server-sent events (see llm.converse)."""
+    if not llm.enabled():
+        raise HTTPException(503, "The assistant isn't set up yet.")
+    uid = str(u["_id"])
+    ask_limiter.check(uid)
+    key = _usage_key(uid)
+    doc = await db.ai_usage.find_one_and_update({"_id": key}, {"$inc": {"n": 1}, "$setOnInsert": {"at": datetime.now(UTC)}}, upsert=True, return_document=True)
+    used = doc["n"]
+    if used > AI_DAILY_LIMIT:
+        await db.ai_usage.update_one({"_id": key}, {"$inc": {"n": -1}})
+        raise HTTPException(429, f"That's all {AI_DAILY_LIMIT} questions for today. The count resets at midnight.")
+    ctx = await _assistant_context(u)
+    if ctx is None:
+        await db.ai_usage.update_one({"_id": key}, {"$inc": {"n": -1}})
+        raise HTTPException(404, "Add a statement first, then ask about it.")
+    history = [t.model_dump() for t in body.history if t.content.strip()]
+    messages, docs = assistant.messages_for(ctx, body.question.strip(), history)
+
+    async def events():
+        ok = False
+        yield _sse({"type": "sources", "items": [{"title": d.title, "kind": d.kind} for d in docs]})
+        try:
+            async for ev in llm.converse(messages, assistant.TOOL_SPECS, ctx.tools.run, assistant.TOOL_LABEL):
+                ok = ok or ev["type"] == "done"
+                yield _sse(ev)
+        except Exception as e:  # never leak internals into the chat
+            log.exception("assistant failed: %s", type(e).__name__)
+            yield _sse({"type": "error", "message": "Something went wrong while answering. Try again."})
+        if not ok:  # a failed answer doesn't use up the day's allowance
+            await db.ai_usage.update_one({"_id": key}, {"$inc": {"n": -1}})
+        yield _sse({"type": "usage", "used": used if ok else used - 1, "limit": AI_DAILY_LIMIT})
+        log.info("assistant answered=%s", ok)  # no question text in logs
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 # ---------------- ops ----------------
