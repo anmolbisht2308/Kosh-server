@@ -246,6 +246,13 @@ def digest(summary: dict, holdings: list[Holding], today: str) -> str:
         s = f"Mutual fund fees: about {rupees(costs['yearly'])} a year (weighted expense ratio {pct(costs.get('weighted_expense_ratio'), 2)})"
         if costs.get("switch_saving"):
             s += f"; moving Regular plans to Direct would save about {rupees(costs['switch_saving'])} a year"
+        cov = costs.get("coverage")
+        if cov is not None and cov < 0.995:
+            known = {r.get("id") for r in costs.get("rows") or []}
+            missing = [h.name for h in holdings if h.id.startswith("mf:") and h.id not in known]
+            s += f". This covers only the {pct(cov)} of fund value whose expense ratio Kosh knows"
+            if missing:
+                s += "; not known for: " + ", ".join(missing[:8]) + (" and others" if len(missing) > 8 else "")
         lines.append(s + ".")
     us = summary.get("us") or {}
     if us.get("usd_inr"):
@@ -272,6 +279,13 @@ def digest(summary: dict, holdings: list[Holding], today: str) -> str:
 
 # ---------------- knowledge notes (retrieved when relevant) ----------------
 KNOWLEDGE: list[tuple[str, str]] = [
+    ("Booking losses to save tax (tax-loss harvesting)",
+     "In India a capital loss can be set off against gains in the same financial year: a short-term loss against short-term or "
+     "long-term gains, a long-term loss only against long-term gains. Unused losses carry forward for 8 years, but only if the "
+     "income tax return is filed by its due date. Selling a loss-making holding before 31 March and buying it back is allowed: "
+     "India has no wash-sale rule, though the buy-back starts a new holding period and costs brokerage, STT and stamp duty. "
+     "It helps only when there are gains to set off, for example equity long-term gains above the ₹1.25 lakh yearly exemption, "
+     "or short-term gains taxed at 20%. The same idea, harvesting gains up to ₹1.25 lakh each year, resets cost upward tax-free."),
     ("Tax on Indian shares and equity funds",
      "Listed Indian shares and equity mutual funds (at least 65% in Indian equity). Held more than 12 months: long-term capital gains "
      "taxed at 12.5% on gains above ₹1.25 lakh in a financial year. Held 12 months or less: short-term gains taxed at 20%. "
@@ -338,7 +352,7 @@ KNOWLEDGE: list[tuple[str, str]] = [
 # ---------------- the library: BM25 over holdings, insights and notes ----------------
 SYNONYMS = {
     "fee": ["expense", "cost", "charges"], "fees": ["expense", "cost", "charges"], "charge": ["expense", "fee"], "charges": ["expense", "fee"], "expensive": ["expense", "fee"],
-    "loss": ["gain", "losing"], "losing": ["gain", "loss"], "profit": ["gain"], "return": ["gain", "xirr", "returns"], "returns": ["gain", "xirr"],
+    "loss": ["gain", "losing", "harvesting"], "losing": ["gain", "loss", "harvesting"], "harvest": ["loss", "tax", "harvesting"], "save": ["tax", "saving"], "profit": ["gain"], "return": ["gain", "xirr", "returns"], "returns": ["gain", "xirr"],
     "tax": ["ltcg", "stcg", "capital"], "sell": ["tax", "exit", "redeem"], "redeem": ["sell", "exit"],
     "bitcoin": ["crypto", "btc"], "eth": ["crypto", "ethereum"], "ethereum": ["crypto"], "crypto": ["bitcoin", "ethereum"],
     "america": ["us"], "american": ["us"], "nasdaq": ["us"], "foreign": ["us", "international"], "global": ["us", "international"],
@@ -631,9 +645,11 @@ class Tools:
         return {
             "matched": len(rows),
             "total_value_of_all_matched": rupees(total_value),
-            "share_of_portfolio_of_all_matched": pct(total_value / self.total if self.total else None),
+            "value_of_all_matched_as_share_of_portfolio": pct(total_value / self.total if self.total else None),
             "invested_where_known": rupees(sum(h.invested or 0 for h in costed)) if costed else None,
             "gain_where_known": rupees(sum(h.gain or 0 for h in costed), True) if costed else None,
+            "gain_where_known_as_pct_of_its_cost": pct(sum(h.gain or 0 for h in costed) / sum(h.invested or 0 for h in costed)) if costed and sum(h.invested or 0 for h in costed) else None,
+            "gain_where_known_as_share_of_portfolio": pct(sum(h.gain or 0 for h in costed) / self.total) if costed and self.total else None,
             "holdings": [h.brief() for h in rows[:limit]],
             **({"more": f"{len(rows) - limit} more not shown"} if len(rows) > limit else {}),
         }
@@ -776,8 +792,11 @@ You get: the PORTFOLIO digest below (always), NOTES retrieved for each question,
 
 How to answer:
 - Ground every number in the digest, the notes or a tool result. Never invent holdings, prices, costs, dates or returns. If the data doesn't have it (for example purchase dates of demat shares, or holdings without a cost), say so in one line.
-- Use tools instead of mental arithmetic for anything beyond reading a figure: sums of several holdings, percentages, rebalancing, projections.
-- Lead with the direct answer, then the few figures that support it. Short paragraphs, bullet lists, or a small Markdown table when comparing. No preamble, no restating the question. Usually under 200 words.
+- Use tools instead of mental arithmetic for anything beyond reading a figure: sums of several holdings, percentages, rebalancing, projections. Every figure you state must appear in the data or a tool result; if it doesn't, call calculate first. Read field names carefully: a share of the portfolio's value is not a loss or a return.
+- Lead with the direct answer, then the few figures that support it. Short paragraphs, bullet lists, or at most one small Markdown table. No preamble, no restating the question. Keep it under 200 words; up to 300 only when asked for a full review. Offer to go deeper rather than covering everything.
+- Apply Indian rules only. Never bring in other countries' rules (for example the US 30-day wash-sale rule, which India doesn't have). Exit loads apply to mutual funds, not shares; shares have brokerage and STT. Moving from a Regular to a Direct plan is a sale of the Regular units: capital-gains tax and any exit load apply, even when the fund house calls it a "switch".
+- Never assume purchase dates or holding periods the data doesn't give; when tax or exit load depends on them, say it depends on when the units were bought. Mutual fund redemptions have no brokerage.
+- When the data lacks a figure (such as a fund's expense ratio), say so plainly before giving any typical range, and label the range as typical, not theirs.
 - Rupees in Indian style (₹1,23,456, ₹12.3 L, ₹1.2 Cr). Percentages with one decimal.
 
 Suggestions (when asked what to improve, or when something clearly stands out):
