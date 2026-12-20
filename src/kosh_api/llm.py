@@ -213,7 +213,7 @@ async def _mock(messages: list[dict], tools: list[dict] | None) -> AsyncIterator
         return
     data = json.loads(last_tool["content"]) if last_tool else {}
     top = [h["name"] for h in data.get("holdings", [])][:3]
-    asked = question.rsplit("QUESTION", 1)[-1].split(":", 1)[-1].strip().splitlines()[0][:80] if "QUESTION" in question else question[:80]
+    asked = re.split(r"QUESTION(?: \(scope: [^)]*\))?:", question)[-1].strip().splitlines()[0][:80] if "QUESTION" in question else question[:80]
     text = f"You asked: **{asked}**\n\nYour biggest holdings are:\n\n- **By value**\n" + "\n".join(f"  - {n}" for n in top) + f"\n\nAll {data.get('matched', 0)} holdings together: {data.get('total_value_of_all_matched', 'unknown')}."
     for word in re.findall(r"\S+\s*", text):
         await asyncio.sleep(0)
