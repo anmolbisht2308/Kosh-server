@@ -25,7 +25,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
-from . import analytics, assistant, crypto, db, enrich, imports, llm, normalize, prices
+from . import analytics, assistant, crypto, db, enrich, imports, llm, normalize, prices, verify
 from .config import settings
 from .demo import demo_portfolio
 from .security import (
@@ -576,6 +576,12 @@ async def ask(body: AskIn, u: dict = Depends(current_user)):
         raise HTTPException(503, "The assistant isn't set up yet.")
     uid = str(u["_id"])
     ask_limiter.check(uid)
+    canned = assistant.off_topic(body.question)
+    if canned:  # clearly not about money: a fixed reply, no model call, doesn't use up the day's questions
+        async def decline():
+            yield _sse({"type": "delta", "text": canned})
+            yield _sse({"type": "done", "model": "Kosh"})
+        return StreamingResponse(decline(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
     key = _usage_key(uid)
     doc = await db.ai_usage.find_one_and_update({"_id": key}, {"$inc": {"n": 1}, "$setOnInsert": {"at": datetime.now(UTC)}}, upsert=True, return_document=True)
     used = doc["n"]
@@ -587,14 +593,34 @@ async def ask(body: AskIn, u: dict = Depends(current_user)):
         await db.ai_usage.update_one({"_id": key}, {"$inc": {"n": -1}})
         raise HTTPException(404, "Add a statement first, then ask about it.")
     history = [t.model_dump() for t in body.history if t.content.strip()]
-    messages, docs = assistant.messages_for(ctx, body.question.strip(), history)
+    question = body.question.strip()
+    messages, docs, scope = assistant.messages_for(ctx, question, history)
 
     async def events():
         ok = False
+        if not scope.empty:
+            n = len({id(p.holding) for p in ctx.positions if scope.matches(p)})
+            yield _sse({"type": "scope", "label": scope.label(), "holdings": n, "carried": scope.carried})
         yield _sse({"type": "sources", "items": [{"title": d.title, "kind": d.kind} for d in docs]})
+        text, round_start = "", 0
         try:
             async for ev in llm.converse(messages, assistant.TOOL_SPECS, ctx.tools.run, assistant.TOOL_LABEL):
-                ok = ok or ev["type"] == "done"
+                if ev["type"] == "round":
+                    round_start = len(text)
+                elif ev["type"] == "delta":
+                    text += ev["text"]
+                elif ev["type"] == "reset":
+                    text = text[:round_start]
+                elif ev["type"] == "done":
+                    ok = True
+                    line = verify.disclaimer(text)
+                    if line:
+                        yield _sse({"type": "delta", "text": f"\n\n{line}"})
+                    sources = [m.get("content") or "" for m in messages] + [question] + [t["content"] for t in history if t["role"] == "user"]
+                    unchecked = verify.ungrounded(text, sources)
+                    if unchecked:
+                        log.info("assistant unchecked_figures=%d", len(unchecked))
+                        yield _sse({"type": "check", "unverified": unchecked})
                 yield _sse(ev)
         except Exception as e:  # never leak internals into the chat
             log.exception("assistant failed: %s", type(e).__name__)
