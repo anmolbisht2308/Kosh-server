@@ -285,3 +285,35 @@ def test_breakdown_groups_classes_and_keeps_invested_honest():
     assert out[2]["gain"] == -500  # silver below cost
     crypto = out[4]
     assert crypto["subs"][0]["label"] == "Bitcoin" and crypto["invested"] is None
+
+
+def test_wbtc_on_bnb_chain_is_read():
+    """MetaMask's 'Wrapped Bitcoin' on BNB Chain is WBTC's LayerZero token, not BTCB."""
+    import asyncio
+
+    from kosh_api import crypto
+
+    bsc = next(n for n in crypto.EVM if n.key == "bsc")
+    wbtc = next(t for t in bsc.tokens if t.symbol == "WBTC")
+    assert wbtc.contract.lower() == "0x0555e30da8f98308edb960aa94c0db47230d2b9c" and wbtc.decimals == 8
+
+    class Reply:
+        def __init__(self, calls):
+            self.calls = calls
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            out = [{"id": 0, "result": "0x0"}]
+            for c in self.calls[1:]:
+                hit = c["params"][0]["to"] == wbtc.contract
+                out.append({"id": c["id"], "result": hex(571000) if hit else "0x0"})
+            return out
+
+    class Client:
+        async def post(self, url, json):
+            return Reply(json)
+
+    got = asyncio.run(crypto._evm_network(Client(), bsc, "0x" + "ab" * 20))
+    assert [(t.symbol, q) for t, q in got] == [("WBTC", 0.00571)]

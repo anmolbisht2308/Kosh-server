@@ -77,6 +77,8 @@ EVM: tuple[Network, ...] = (
         Token("USDC", "USD Coin", USDC, 18, "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d"),
         Token("ETH", "Ether", "ethereum", 18, "0x2170Ed0880ac9A755fd29B2688956BD959F933F8"),
         Token("BTCB", "Bitcoin (BNB Chain)", "bitcoin", 18, "0x7130d2A12B9BCbFAe4f2634d864A1Ee1Ce3Ead9c"),
+        # WBTC's own LayerZero token (same address on several chains); this is what MetaMask lists as "Wrapped Bitcoin" on BNB Chain
+        Token("WBTC", "Wrapped Bitcoin", "wrapped-bitcoin", 8, "0x0555E30da8f98308EdB960aa94C0Db47230d2B9c"),
         Token("CAKE", "PancakeSwap", "pancakeswap-token", 18, "0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82"),
     )),
     Network("arbitrum", "Arbitrum", "https://arbitrum-one-rpc.publicnode.com", ETH, (
