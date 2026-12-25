@@ -258,6 +258,82 @@ def _rows_from_xlsx(data: bytes) -> list[tuple[str, list[list[Any]]]]:
     return out
 
 
+def _rows_from_xls(data: bytes) -> list[tuple[str, list[list[Any]]]]:
+    """The old binary Excel format (Dhan's and several brokers' 'Download Excel' still give .xls)."""
+    import xlrd
+
+    try:
+        wb = xlrd.open_workbook(file_contents=data, on_demand=True)
+    except Exception:
+        # a password-protected .xlsx is wrapped in the same container as an old .xls
+        raise StatementError("This Excel file couldn't be opened. If it has a password, open it, save a copy without one (or as CSV), and upload that.")
+    out = []
+    try:
+        for i in range(wb.nsheets):
+            sh = wb.sheet_by_index(i)
+            rows = []
+            for r in range(sh.nrows):
+                row = []
+                for c in sh.row(r):
+                    v = c.value
+                    if c.ctype == xlrd.XL_CELL_DATE:
+                        try:
+                            v = xlrd.xldate.xldate_as_datetime(v, wb.datemode)
+                        except Exception:
+                            pass
+                    elif c.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK, xlrd.XL_CELL_ERROR):
+                        v = None
+                    row.append(v)
+                rows.append(row)
+            out.append((sh.name or "", rows))
+            wb.unload_sheet(i)
+    finally:
+        wb.release_resources()
+    return out
+
+
+def _rows_from_html(data: bytes) -> list[tuple[str, list[list[Any]]]]:
+    """Some brokers' '.xls' downloads are really an HTML table."""
+    from html.parser import HTMLParser
+
+    class T(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.tables: list[list[list[str]]] = []
+            self.row: list[str] | None = None
+            self.cell: list[str] | None = None
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "table":
+                self.tables.append([])
+            elif tag == "tr" and self.tables:
+                self.row = []
+            elif tag in ("td", "th") and self.row is not None:
+                self.cell = []
+
+        def handle_endtag(self, tag):
+            if tag in ("td", "th") and self.cell is not None and self.row is not None:
+                self.row.append(re.sub(r"\s+", " ", "".join(self.cell)).strip())
+                self.cell = None
+            elif tag == "tr" and self.row is not None and self.tables:
+                self.tables[-1].append(self.row)
+                self.row = None
+
+        def handle_data(self, d):
+            if self.cell is not None:
+                self.cell.append(d)
+
+    t = T()
+    for enc in ("utf-8-sig", "utf-16", "latin-1"):
+        try:
+            t.feed(data.decode(enc))
+            break
+        except UnicodeDecodeError:
+            continue
+    rows = [r for tb in t.tables for r in tb]
+    return [("", rows)] if rows else []
+
+
 def _rows_from_csv(data: bytes) -> list[tuple[str, list[list[Any]]]]:
     for enc in ("utf-8-sig", "utf-16", "latin-1"):
         try:
@@ -456,10 +532,13 @@ def read_statement(data: bytes, filename: str, password: str = "") -> Parsed:
     if data.startswith(b"PK"):
         return parse_table(_rows_from_xlsx(data), name)
     if data.startswith(b"\xd0\xcf\x11\xe0"):
-        raise StatementError("This is an old .xls file. Open it and save it as .xlsx or CSV, then upload that.")
+        return parse_table(_rows_from_xls(data), name)
+    head = data[:4000].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    if head.startswith((b"<", b"\xff\xfe<", b"\xfe\xff\x00<")) and b"<table" in data[:200000].lower().replace(b"\x00", b""):
+        return parse_table(_rows_from_html(data), name)
     if low.endswith((".csv", ".txt", ".tsv")) or b"," in data[:2000] or b"\t" in data[:2000]:
         return parse_table(_rows_from_csv(data), name)
-    raise StatementError("Upload a holdings statement as Excel (.xlsx), CSV or PDF.")
+    raise StatementError("Upload a holdings statement as Excel (.xlsx or .xls), CSV or PDF.")
 
 
 # ---------------- turning parsed rows into stored holdings ----------------

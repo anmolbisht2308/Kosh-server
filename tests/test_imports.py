@@ -107,11 +107,32 @@ def test_csv_works_too():
     assert p.stocks[0]["qty"] == 4 and p.stocks[0]["value"] == 11426.2 and p.stocks[0]["cost"] == 12000
 
 
+def test_old_xls_from_dhan_is_read():
+    """Dhan's 'Download Excel' gives the old binary .xls; pledged shares count via Total Holdings."""
+    from pathlib import Path
+
+    data = (Path(__file__).parent / "fixtures" / "dhan_holding_summary.xls").read_bytes()
+    p = read_statement(data, "KLLK_Demat_Holding_Summary.xls")
+    assert p.broker == "Dhan" and p.label() == "Dhan ••1111" and p.as_of == "2026-12-25"
+    assert {s["name"]: s["qty"] for s in p.stocks} == {"State Bank of India": 10, "Biocon": 19}
+    assert [m["name"] for m in p.mf] == ["Zerodha Gold ETF (GOLDCASE)"] and p.mf[0]["held_in"] == "demat"
+    assert p.statement_total == 20505.07
+
+
+def test_html_table_saved_as_xls_is_read():
+    html = (
+        "<html><body><table><tr><th>Stock Name</th><th>ISIN</th><th>Quantity</th><th>Closing price</th><th>Closing value</th></tr>"
+        "<tr><td>Biocon</td><td>INE376G01013</td><td>5</td><td>418.90</td><td>2,094.50</td></tr></table></body></html>"
+    ).encode()
+    p = read_statement(html, "holdings.xls")
+    assert p.stocks[0]["qty"] == 5 and p.stocks[0]["value"] == 2094.5
+
+
 def test_files_we_cannot_read_say_why():
     with pytest.raises(StatementError, match="holdings table"):
         read_statement(xlsx([["Hello", "World"], [1, 2]]), "x.xlsx")
-    with pytest.raises(StatementError, match="xlsx or CSV"):
-        read_statement(b"\xd0\xcf\x11\xe0" + b"\0" * 100, "old.xls")
+    with pytest.raises(StatementError, match="password"):
+        read_statement(b"\xd0\xcf\x11\xe0" + b"\0" * 100, "broken.xls")
     with pytest.raises(StatementError):
         read_statement(b"\x00\x01\x02", "x.bin")
 
