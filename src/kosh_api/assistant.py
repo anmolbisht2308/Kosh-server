@@ -409,11 +409,12 @@ def build_docs(summary: dict, holdings: list[Holding]) -> list[Doc]:
         comp = "; ".join(f"{c['name']} {pct(c['share'])}" + (f" (via {len(c.get('funds') or [])} funds)" if c.get("funds") else "") for c in (ex.get("companies") or [])[:12])
         sect = "; ".join(f"{s['name']} {pct(s['share'])}" for s in (ex.get("sectors") or [])[:10])
         caps = "; ".join(f"{m['label']} {pct(m['share'])}" for m in ex.get("market_cap") or [])
-        geo = "; ".join(f"{g['label']} {pct(g['share'])}" for g in ex.get("geography") or [])
+        geo = "; ".join(f"{g['label']} {pct(g['share'])} ({rupees(g['value'])}" + "".join(f"; {p['label']} {rupees(p['value'])}" for p in g.get("parts") or []) + ")" for g in ex.get("geography") or [])
         docs.append(Doc(id="exposure", title="What your equity owns", kind="exposure", text=(
             f"Exposure of the equity part ({rupees(ex.get('equity_value'))}), looking through funds into the companies they hold. "
             f"Biggest companies: {comp}. Sectors: {sect}. Market cap: {caps}. Geography: {geo}. "
-            f"Fund holdings coverage {pct(ex.get('coverage'))}; the rest is unclassified.")))
+            f"Market cap and sectors cover Indian equity only ({rupees(ex.get('india_equity') or ex.get('equity_value'))}). "
+            f"Classified exactly (shares held directly): {pct(ex.get('coverage'))}; the rest is estimated from fund categories.")))
         overlap = ex.get("overlap") or []
         if overlap:
             body = "; ".join(" ".join(str(v) for v in o.values() if isinstance(v, (str, int, float)))[:160] for o in overlap[:8])
@@ -702,7 +703,7 @@ class Tools:
         if by == "market_cap" or (by == "sector" and (self.s.get("exposure") or {}).get("available")):
             ex = self.s.get("exposure") or {}
             rows = ex.get("market_cap" if by == "market_cap" else "sectors") or []
-            return {"basis": f"Indian equity only, looking through funds ({rupees(ex.get('equity_value'))})", "groups": [
+            return {"basis": f"Indian equity only, looking through funds ({rupees(ex.get('india_equity') or ex.get('equity_value'))})", "groups": [
                 {"name": r.get("label") or r.get("name"), "value": rupees(r.get("value")), "share_of_equity": pct(r.get("share"))} for r in rows]}
         key = {
             "asset_class": lambda h: CLASS_LABEL.get(h.asset_class, h.asset_class),

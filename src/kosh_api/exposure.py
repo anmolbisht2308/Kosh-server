@@ -143,15 +143,21 @@ def fund_cap_split(name: str, category: str | None) -> tuple[float, float, float
 CAP_LABEL = {"large": "Large cap", "mid": "Mid cap", "small": "Small cap", "other": "Not classified"}
 
 
-async def compute(funds: list[dict], stocks: list[dict]) -> dict:
-    """Look-through view for the dashboard. Funds' cap split is an estimate; stocks are exact."""
+async def compute(funds: list[dict], stocks: list[dict], us: list[dict] | None = None) -> dict:
+    """Look-through view for the dashboard. Funds' cap split is an estimate; stocks are exact.
+
+    `us` are shares listed abroad that are held directly (rupee `value` at today's rate). They are
+    equity and international, but sit outside India's market-cap list and NSE's industries."""
+    us = [x for x in us or [] if (x.get("value") or 0) > 0]
     refs = {d["_id"]: d async for d in db.stock_ref.find({"_id": {"$in": [s["isin"] for s in stocks if s.get("isin")]}})}
 
     equity_funds = [f for f in funds if f.get("asset") == "equity"]
     intl_funds = [f for f in funds if f.get("asset") == "international"]
     stock_value = sum(s["value"] for s in stocks)
     eq_fund_value = sum(f["value"] for f in equity_funds)
-    intl_value = sum(f["value"] for f in intl_funds)
+    intl_fund_value = sum(f["value"] for f in intl_funds)
+    us_value = sum(x["value"] for x in us)
+    intl_value = intl_fund_value + us_value
     equity_value = stock_value + eq_fund_value + intl_value
 
     # market cap: stocks exact (AMFI list), equity funds estimated from their SEBI category
@@ -188,12 +194,20 @@ async def compute(funds: list[dict], stocks: list[dict]) -> dict:
         {"name": s["name"], "isin": s.get("isin"), "symbol": s.get("symbol"), "value": s["value"], "share": round(s["value"] / equity_value, 4) if equity_value else 0, "direct": s["value"], "via_funds": 0.0, "funds": [],
          "sector": (refs.get(s.get("isin") or "") or {}).get("industry"), "cap": (refs.get(s.get("isin") or "") or {}).get("cap")}
         for s in stocks
+    ] + [
+        {"name": x["name"], "isin": None, "symbol": x.get("symbol"), "value": x["value"], "share": round(x["value"] / equity_value, 4) if equity_value else 0, "direct": x["value"], "via_funds": 0.0, "funds": [],
+         "sector": None, "cap": None, "abroad": True}
+        for x in us
     ]
     companies.sort(key=lambda c: -c["value"])
 
     geography = [x for x in (
         {"key": "india", "label": "India", "value": round(india_equity, 2), "share": round(india_equity / equity_value, 4) if equity_value else 0},
-        {"key": "international", "label": "International", "value": round(intl_value, 2), "share": round(intl_value / equity_value, 4) if equity_value else 0},
+        {"key": "international", "label": "International", "value": round(intl_value, 2), "share": round(intl_value / equity_value, 4) if equity_value else 0,
+         "parts": [p for p in (
+             {"key": "us_stocks", "label": "US stocks you hold", "value": round(us_value, 2), "count": len(us)},
+             {"key": "funds", "label": "Funds that invest abroad", "value": round(intl_fund_value, 2), "count": len(intl_funds)},
+         ) if p["value"] > 0]},
     ) if x["value"] > 0]
 
     # funds sharing a category tend to own the same large companies
@@ -210,11 +224,16 @@ async def compute(funds: list[dict], stocks: list[dict]) -> dict:
     ]
     if unclassified_funds:
         notes.append("Some funds don't fit a single category rule; they're shown as not classified.")
+    if us:
+        notes.append("US shares you hold directly count as international equity, valued at the last US close and today's dollar rate. India's size bands and NSE industries don't cover them.")
     return {
         "available": equity_value > 0,
         "as_of": None,
-        "coverage": round(cap_exact / india_equity, 4) if india_equity else 0,
+        # exact = shares held directly (Indian and US); funds are placed by their category
+        "coverage": round((stock_value + us_value) / equity_value, 4) if equity_value else 0,
         "equity_value": round(equity_value, 2),
+        "india_equity": round(india_equity, 2),
+        "us_value": round(us_value, 2),
         "companies": companies[:25],
         "sectors": sectors,
         "market_cap": market_cap,

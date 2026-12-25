@@ -423,7 +423,7 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
     for x in stocks:
         r = refs.get(x.get("isin") or "") or {}
         x["sector"], x["cap"] = r.get("industry"), r.get("cap")
-    look = await exposure.compute(funds, stocks)
+    look = await exposure.compute(funds, stocks, us)
 
     insights = await build_insights({**v, "mf": funds, "stocks": stocks, "us": us, "crypto": coins}, total, statements, today, fees)
     fx = (us[0].get("fx") if us else None) or 0.0

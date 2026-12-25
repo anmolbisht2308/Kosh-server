@@ -88,3 +88,44 @@ def test_reference_lists_parse():
 
     rows = parse_nifty_csv("Company Name,Industry,Symbol,Series,ISIN Code\nHDFC Bank Ltd.,Financial Services,HDFCBANK,EQ,INE040A01034\n")
     assert rows["INE040A01034"] == {"industry": "Financial Services", "symbol": "HDFCBANK", "company": "HDFC Bank Ltd."}
+
+
+def test_us_stocks_count_as_international_equity(monkeypatch):
+    """US shares held directly are equity abroad: in geography and the equity total, not in India's size bands."""
+    import asyncio
+
+    from kosh_api import exposure
+
+    class Cursor:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    class Refs:
+        def find(self, q):
+            return Cursor()
+
+    class DB:
+        stock_ref = Refs()
+
+    monkeypatch.setattr(exposure, "db", DB())
+    stocks = [{"name": "HDFC Bank", "isin": "INE040A01034", "value": 400_000.0}]
+    funds = [
+        {"name": "Parag Parikh Flexi Cap", "asset": "equity", "category": "Equity Scheme - Flexi Cap Fund", "value": 500_000.0},
+        {"name": "Motilal Oswal Nasdaq 100 FoF", "asset": "international", "value": 42_524.0},
+    ]
+    us = [{"name": "Alphabet Class A", "symbol": "GOOGL", "value": 15_704.0}, {"name": "Vertiv Holdings", "symbol": "VRT", "value": 134_789.0}]
+    x = asyncio.run(exposure.compute(funds, stocks, us))
+    geo = {g["key"]: g for g in x["geography"]}
+    assert x["equity_value"] == 1_093_017.0 and x["india_equity"] == 900_000.0 and x["us_value"] == 150_493.0
+    assert geo["international"]["value"] == 193_017.0 and geo["international"]["share"] == round(193_017 / 1_093_017, 4)
+    assert [(p["key"], p["value"], p["count"]) for p in geo["international"]["parts"]] == [("us_stocks", 150_493.0, 2), ("funds", 42_524.0, 1)]
+    assert round(sum(m["value"] for m in x["market_cap"]), 2) == 900_000.0  # size bands stay Indian
+    assert x["coverage"] == round(550_493 / 1_093_017, 4)
+    us_rows = [c for c in x["companies"] if c.get("abroad")]
+    assert {c["symbol"] for c in us_rows} == {"GOOGL", "VRT"} and all(c["cap"] is None for c in us_rows)
+    # without US shares nothing changes from before
+    y = asyncio.run(exposure.compute(funds, stocks))
+    assert y["us_value"] == 0 and [p["key"] for p in {g["key"]: g for g in y["geography"]}["international"]["parts"]] == ["funds"]
