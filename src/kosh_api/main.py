@@ -40,6 +40,8 @@ from .security import (
     signup_limiter,
     upload_limiter,
     RateLimiter,
+    burn_check,
+    email_limiter,
 )
 
 log = logging.getLogger("kosh")
@@ -55,6 +57,20 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Kosh API", lifespan=lifespan, docs_url=None if settings.is_prod else "/docs", redoc_url=None)
 app.add_middleware(CORSMiddleware, allow_origins=settings.web_origin, allow_methods=["*"], allow_headers=["*"], max_age=3600)
+
+
+@app.middleware("http")
+async def upload_size_cap(request: Request, call_next):
+    """Refuse an oversized upload before its body is read, and before login is checked (FastAPI parses
+    the form first), so nobody can fill the server's memory with uploads it would throw away."""
+    if request.url.path == "/api/statements":
+        try:
+            size = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            size = 0
+        if size > (settings.max_upload_mb + 1) * 1024 * 1024:
+            return JSONResponse({"error": f"That file is over {settings.max_upload_mb} MB. Holdings statements are usually well under 1 MB."}, status_code=413)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -183,9 +199,13 @@ async def login(body: LoginIn, request: Request):
     email = body.email.strip().lower()
     key = f"login:{client_ip(request)}:{email}"
     login_limiter.guard(key)
+    email_limiter.guard(f"login:{email}")
     u = await db.users.find_one({"email": email})
+    if not u:
+        burn_check(body.password)
     if not u or not check_secret(body.password, u.get("password_hash")):
         login_limiter.hit(key)
+        email_limiter.hit(f"login:{email}")
         raise HTTPException(401, "Email or password is wrong")
     return {"token": sign_token(str(u["_id"]), u.get("token_version", 0)), "user": _public(u)}
 
@@ -196,9 +216,13 @@ async def recover(body: RecoverIn, request: Request):
     email = body.email.strip().lower()
     key = f"recover:{client_ip(request)}:{email}"
     login_limiter.guard(key)
+    email_limiter.guard(f"recover:{email}")
     u = await db.users.find_one({"email": email})
+    if not u:
+        burn_check(body.recovery_code)
     if not u or not check_secret(normalize_recovery(body.recovery_code), u.get("recovery_hash")):
         login_limiter.hit(key)
+        email_limiter.hit(f"recover:{email}")
         raise HTTPException(401, "That email and recovery code don't match")
     code = new_recovery_code()
     v = u.get("token_version", 0) + 1
@@ -242,13 +266,42 @@ async def delete_account(body: DeleteIn, u: dict = Depends(current_user)):
     if not check_secret(body.password, u.get("password_hash")):
         login_limiter.hit(key)
         raise HTTPException(403, "Password is wrong")
-    await db.portfolios.delete_one({"_id": str(u["_id"])})
+    uid = str(u["_id"])
+    p = await db.portfolios.find_one({"_id": uid}) or {}
+    wallet_keys = [a["key"] for a in p.get("accounts") or [] if a.get("kind") == "crypto" and a.get("key")]
+    if wallet_keys:  # cached on-chain balances of this account's wallets
+        await db.crypto_balances.delete_many({"_id": {"$in": wallet_keys}})
+    await db.ai_usage.delete_many({"_id": {"$regex": f"^{re.escape(uid)}:"}})
+    await db.portfolios.delete_one({"_id": uid})
     await db.users.delete_one({"_id": u["_id"]})
+    _ctx_cache.pop(uid, None)
     return {"deleted": True}
 
 
 # ---------------- statements ----------------
 MAX_ACCOUNTS = 25
+
+
+async def _put_account(uid: str, acc: dict, was_demo: bool) -> None:
+    """Add one account, or replace the one with the same key, without rewriting the others. Two uploads
+    at once (two tabs, a wallet and a statement) or a removal in between can't undo each other."""
+    now = acc["uploaded_at"]
+    if was_demo:  # real data replaces the sample entirely
+        await db.portfolios.update_one({"_id": uid, "is_demo": True}, {"$set": {"accounts": [], "is_demo": False}, "$unset": {"rta": "", "demat": ""}})
+    for _ in range(3):
+        r = await db.portfolios.update_one({"_id": uid, "accounts.key": acc["key"]}, {"$set": {"accounts.$": acc, "updated_at": now, "is_demo": False}})
+        if r.matched_count:
+            return
+        try:
+            await db.portfolios.update_one(
+                {"_id": uid, "accounts.key": {"$ne": acc["key"]}, f"accounts.{MAX_ACCOUNTS - 1}": {"$exists": False}},
+                {"$push": {"accounts": acc}, "$set": {"updated_at": now, "is_demo": False}},
+                upsert=True,
+            )
+            return
+        except DuplicateKeyError:
+            continue  # the same account landed meanwhile (replace it), or the portfolio filled up
+    raise HTTPException(409, f"You can add up to {MAX_ACCOUNTS} accounts. Remove one you no longer use first.")
 
 
 @app.post("/api/statements", status_code=201)
@@ -316,11 +369,7 @@ async def upload_statement(request: Request, file: UploadFile = File(...), passw
         "unmatched_funds": sum(1 for m in holdings["mf"] if not m.get("isin")),
         "holdings": holdings,
     }
-    accounts = [a for a in accounts if a.get("key") != key] + [acc]
-    update: dict = {"$set": {"accounts": accounts, "updated_at": now, "is_demo": False}}
-    if p.get("is_demo"):
-        update["$unset"] = {"rta": "", "demat": ""}  # real data replaces the sample entirely
-    await db.portfolios.update_one({"_id": uid}, update, upsert=True)
+    await _put_account(uid, acc, was_demo=bool(p.get("is_demo")))
     # warm the fund-facts cache now, so the first dashboard load already has expense ratios and categories
     fund_isins = [m.get("isin") for m in holdings["mf"] if m.get("isin")]
     if fund_isins:
@@ -375,11 +424,7 @@ async def add_wallet(body: WalletIn, u: dict = Depends(current_user)):
         "unmatched_funds": 0,
         "holdings": {"crypto": items},
     }
-    accounts = [a for a in accounts if a.get("key") != key] + [acc]
-    update: dict = {"$set": {"accounts": accounts, "updated_at": now, "is_demo": False}}
-    if p.get("is_demo"):
-        update["$unset"] = {"rta": "", "demat": ""}
-    await db.portfolios.update_one({"_id": uid}, update, upsert=True)
+    await _put_account(uid, acc, was_demo=bool(p.get("is_demo")))
     log.info("wallet added: family=%s coins=%s replaced=%s", family, acc["counts"]["crypto"], bool(old))
     return {"account": normalize.public(acc), "statement": normalize.as_statement(acc), "replaced": bool(old)}
 
@@ -399,7 +444,7 @@ async def remove_statement(account_id: str, u: dict = Depends(current_user)):
     if account_id in normalize.LEGACY:
         await db.portfolios.update_one({"_id": uid}, {"$unset": {account_id: ""}})
         return {"removed": account_id}
-    res = await db.portfolios.update_one({"_id": uid}, {"$pull": {"accounts": {"id": account_id}}})
+    res = await db.portfolios.update_one({"_id": uid, "accounts.id": account_id}, {"$pull": {"accounts": {"id": account_id}}, "$set": {"updated_at": datetime.now(UTC)}})
     if not res.modified_count:
         raise HTTPException(404, "That account isn't in your portfolio")
     return {"removed": account_id}
@@ -475,6 +520,17 @@ async def fund_detail(fund_id: str, u: dict = Depends(current_user)):
     return {"transactions": sorted(fund.get("transactions") or [], key=lambda t: t["date"], reverse=True)}
 
 
+class _SafeCsv:
+    """A cell that starts with = + - @ is run as a formula by Excel and Sheets. Names come from uploaded
+    files, so text cells like that get a leading apostrophe. Numbers are written as numbers."""
+
+    def __init__(self, w):
+        self.w = w
+
+    def writerow(self, row):
+        self.w.writerow([f"'{c}" if isinstance(c, str) and c[:1] in ("=", "+", "-", "@", "\t", "\r") else c for c in row])
+
+
 @app.get("/api/portfolio/export.csv")
 async def export_csv(u: dict = Depends(current_user)):
     p = await db.portfolios.find_one({"_id": str(u["_id"])})
@@ -484,7 +540,7 @@ async def export_csv(u: dict = Depends(current_user)):
     p = await _with_live_crypto(p)
     s = await analytics.summarize(normalize.merged(p), normalize.uploads(p))
     buf = io.StringIO()
-    w = csv.writer(buf)
+    w = _SafeCsv(csv.writer(buf))
     w.writerow(["Type", "Name", "ISIN / ticker", "Symbol", "Account / folio", "Units/Qty", "Price", "Price date", "Value (₹)", "Invested (₹)", "Expense ratio %"])
     for m in s["holdings"]["mf"]:
         er = (m.get("meta") or {}).get("expense_ratio")

@@ -317,3 +317,23 @@ def test_wbtc_on_bnb_chain_is_read():
 
     got = asyncio.run(crypto._evm_network(Client(), bsc, "0x" + "ab" * 20))
     assert [(t.symbol, q) for t, q in got] == [("WBTC", 0.00571)]
+
+
+def test_a_tiny_spreadsheet_with_one_far_away_cell_is_read_quickly():
+    """A 5 KB xlsx with a cell at column XFD used to make the reader fill in millions of empty cells
+    (19 s and 1.4 GB measured): enough for any account to knock the server over."""
+    import time
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws["A1"] = "hello"
+    ws.cell(row=300, column=16384, value="far away")
+    ws.cell(row=200_000, column=1, value="far down")
+    buf = io.BytesIO()
+    wb.save(buf)
+    t = time.monotonic()
+    with pytest.raises(StatementError):
+        read_statement(buf.getvalue(), "bomb.xlsx")
+    assert time.monotonic() - t < 3

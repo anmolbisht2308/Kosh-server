@@ -427,7 +427,12 @@ async def usd_inr() -> float | None:
     return m.get("usd_inr")
 
 
+_TICKER = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
+
+
 async def _yahoo(client: httpx.AsyncClient, sym: str) -> dict | None:
+    if not _TICKER.match((sym or "").upper()):  # tickers come from uploaded files: only real-looking ones reach the URL
+        return None
     for url in YAHOO_CHART:  # one host sometimes answers 429 while the other works
         r = await client.get(url.format(sym=sym.replace(".", "-")))
         if r.status_code == 200:

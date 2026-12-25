@@ -19,6 +19,7 @@ import csv
 import hashlib
 import io
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
@@ -243,18 +244,31 @@ def _is_header(found: dict) -> bool:
     return "qty" in found and any(k in found for k in ("isin", "name", "symbol"))
 
 
+# A holdings statement is a few hundred rows and a few dozen columns. A sheet is read only this far, so a
+# tiny file with one cell at XFD1048576 can't make the reader fill in billions of empty cells.
+MAX_ROWS, MAX_COLS, MAX_SHEETS = 5000, 100, 20
+
+
+def _trim(row: list[Any]) -> list[Any]:
+    while row and row[-1] in (None, ""):
+        row.pop()
+    return row
+
+
 def _rows_from_xlsx(data: bytes) -> list[tuple[str, list[list[Any]]]]:
     from openpyxl import load_workbook
 
     try:
-        wb = load_workbook(io.BytesIO(data), data_only=True, read_only=False)
+        wb = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     except Exception:
         raise StatementError("This Excel file couldn't be opened. Download it again from your broker, or save it as CSV and upload that.")
     out = []
-    for ws in wb.worksheets:
-        rows = [list(r) for r in ws.iter_rows(values_only=True)]
-        out.append((ws.title or "", rows))
-    wb.close()
+    try:
+        for ws in wb.worksheets[:MAX_SHEETS]:
+            rows = [_trim(list(r)) for r in ws.iter_rows(max_row=MAX_ROWS, max_col=MAX_COLS, values_only=True)]
+            out.append((ws.title or "", rows))
+    finally:
+        wb.close()
     return out
 
 
@@ -263,18 +277,18 @@ def _rows_from_xls(data: bytes) -> list[tuple[str, list[list[Any]]]]:
     import xlrd
 
     try:
-        wb = xlrd.open_workbook(file_contents=data, on_demand=True)
+        wb = xlrd.open_workbook(file_contents=data, on_demand=True, ragged_rows=True)  # ragged: no padding to the widest row
     except Exception:
         # a password-protected .xlsx is wrapped in the same container as an old .xls
         raise StatementError("This Excel file couldn't be opened. If it has a password, open it, save a copy without one (or as CSV), and upload that.")
     out = []
     try:
-        for i in range(wb.nsheets):
+        for i in range(min(wb.nsheets, MAX_SHEETS)):
             sh = wb.sheet_by_index(i)
             rows = []
-            for r in range(sh.nrows):
+            for r in range(min(sh.nrows, MAX_ROWS)):
                 row = []
-                for c in sh.row(r):
+                for c in sh.row_slice(r, 0, min(sh.row_len(r), MAX_COLS)):
                     v = c.value
                     if c.ctype == xlrd.XL_CELL_DATE:
                         try:
@@ -284,7 +298,7 @@ def _rows_from_xls(data: bytes) -> list[tuple[str, list[list[Any]]]]:
                     elif c.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK, xlrd.XL_CELL_ERROR):
                         v = None
                     row.append(v)
-                rows.append(row)
+                rows.append(_trim(row))
             out.append((sh.name or "", rows))
             wb.unload_sheet(i)
     finally:
@@ -431,7 +445,15 @@ def parse_table(sheets: list[tuple[str, list[list[Any]]]], filename: str) -> Par
 
 
 # ---------------- PDFs ----------------
+_pdfium_lock = threading.Lock()  # PDFium isn't thread-safe, and uploads are read on a thread pool
+
+
 def pdf_text(data: bytes, password: str = "") -> str:
+    with _pdfium_lock:
+        return _pdf_text(data, password)
+
+
+def _pdf_text(data: bytes, password: str = "") -> str:
     import pypdfium2 as pdfium
 
     try:
