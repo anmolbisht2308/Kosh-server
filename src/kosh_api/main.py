@@ -24,7 +24,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
-from . import analytics, assistant, crypto, db, enrich, family, imports, llm, normalize, prices, verify
+from . import analytics, assistant, crypto, db, deposits, enrich, family, imports, llm, normalize, prices, verify
 from .config import settings
 from .demo import demo_portfolio
 from .deps import current_user
@@ -117,6 +117,11 @@ FIELD_LABELS = {
     "file": "The file",
     "question": "Your question",
     "relation": "Relation",
+    "bank": "Bank",
+    "principal": "Amount",
+    "rate": "Interest rate",
+    "start": "Start date",
+    "maturity": "Maturity date",
 }
 
 
@@ -443,6 +448,84 @@ async def remove_statement(account_id: str, u: dict = Depends(current_user)):
     return {"removed": account_id}
 
 
+# ---------------- fixed deposits (added by hand) ----------------
+FD_KEY = "fd:manual"  # every FD a person adds lives in one "Fixed deposits" account
+
+
+def _fd_doc(body: deposits.DepositIn) -> dict:
+    return {
+        "bank": body.bank,
+        "label": body.label,
+        "principal": round(body.principal, 2),
+        "rate": round(body.rate, 3),
+        "start": body.start.isoformat(),
+        "maturity": body.maturity.isoformat(),
+        "compounding": body.compounding,
+        "payout": body.payout,
+    }
+
+
+@app.post("/api/deposits", status_code=201)
+async def add_deposit(body: deposits.DepositIn, u: dict = Depends(current_user)):
+    upload_limiter.check(f"upload:{u['_id']}")
+    uid = str(u["_id"])
+    now = datetime.now(UTC)
+    fd = {"id": f"fd:{secrets.token_hex(5)}", **_fd_doc(body), "account": "Fixed deposits", "created_at": now}
+    for _ in range(3):
+        p = await db.portfolios.find_one({"_id": uid}) or {}
+        acc = None if p.get("is_demo") else next((a for a in p.get("accounts") or [] if a.get("key") == FD_KEY), None)
+        if acc:
+            fd["account_id"] = acc["id"]
+            r = await db.portfolios.update_one(
+                {"_id": uid, "accounts": {"$elemMatch": {"key": FD_KEY, f"holdings.fd.{deposits.MAX_DEPOSITS - 1}": {"$exists": False}}}},
+                {"$push": {"accounts.$.holdings.fd": fd}, "$inc": {"accounts.$.counts.fd": 1}, "$set": {"accounts.$.uploaded_at": now, "updated_at": now}},
+            )
+            if r.matched_count:
+                return {"deposit": deposits.value(fd, _ist_now().date())}
+            if len((acc.get("holdings") or {}).get("fd") or []) >= deposits.MAX_DEPOSITS:
+                raise HTTPException(409, f"You can add up to {deposits.MAX_DEPOSITS} fixed deposits. Remove one that has matured first.")
+            continue
+        acc_id = secrets.token_hex(5)
+        fd["account_id"] = acc_id
+        new = {"id": acc_id, "key": FD_KEY, "label": "Fixed deposits", "broker": "Added by you", "kind": "fd", "filename": None, "as_of": None,
+               "uploaded_at": now, "counts": {"fd": 1}, "total": None, "currency": "INR", "unmatched_funds": 0, "holdings": {"fd": [fd]}}
+        await _put_account(uid, new, was_demo=bool(p.get("is_demo")))
+        return {"deposit": deposits.value(fd, _ist_now().date())}
+    raise HTTPException(409, "Couldn't save that deposit just now. Please try again.")
+
+
+@app.put("/api/deposits/{deposit_id}")
+async def edit_deposit(deposit_id: str, body: deposits.DepositIn, u: dict = Depends(current_user)):
+    uid = str(u["_id"])
+    sets = {f"accounts.$[a].holdings.fd.$[d].{k}": v for k, v in _fd_doc(body).items()}
+    r = await db.portfolios.update_one(
+        {"_id": uid, "accounts": {"$elemMatch": {"key": FD_KEY, "holdings.fd.id": deposit_id}}},
+        {"$set": {**sets, "updated_at": datetime.now(UTC)}},
+        array_filters=[{"a.key": FD_KEY}, {"d.id": deposit_id}],
+    )
+    if not r.matched_count:
+        raise HTTPException(404, "That deposit isn't in your portfolio")
+    p = await db.portfolios.find_one({"_id": uid})
+    acc = next(a for a in p["accounts"] if a.get("key") == FD_KEY)
+    fd = next(x for x in acc["holdings"]["fd"] if x["id"] == deposit_id)
+    return {"deposit": deposits.value(fd, _ist_now().date())}
+
+
+@app.delete("/api/deposits/{deposit_id}")
+async def remove_deposit(deposit_id: str, u: dict = Depends(current_user)):
+    uid = str(u["_id"])
+    now = datetime.now(UTC)
+    r = await db.portfolios.update_one(
+        {"_id": uid, "accounts": {"$elemMatch": {"key": FD_KEY, "holdings.fd.id": deposit_id}}},
+        {"$pull": {"accounts.$.holdings.fd": {"id": deposit_id}}, "$inc": {"accounts.$.counts.fd": -1}, "$set": {"updated_at": now}},
+    )
+    if not r.modified_count:
+        raise HTTPException(404, "That deposit isn't in your portfolio")
+    # the last one gone: the empty "Fixed deposits" account goes too
+    await db.portfolios.update_one({"_id": uid, "accounts": {"$elemMatch": {"key": FD_KEY, "holdings.fd": {"$size": 0}}}}, {"$pull": {"accounts": {"key": FD_KEY}}, "$set": {"updated_at": now}})
+    return {"removed": deposit_id}
+
+
 @app.post("/api/demo")
 async def load_demo(u: dict = Depends(current_user)):
     uid = str(u["_id"])
@@ -474,10 +557,11 @@ async def _fresh_prices():
 
 
 def _live_total(acc: dict, summary: dict) -> dict:
-    """A wallet's total is what it holds now, not what it held when it was added."""
-    if acc.get("kind") != "crypto":
+    """A wallet's total is what it holds now, not what it held when it was added; deposits grow with interest."""
+    kind = acc.get("kind")
+    if kind not in ("crypto", "fd"):
         return acc
-    total = sum(lot.get("value") or 0 for x in summary["holdings"].get("crypto") or [] for lot in x["lots"] if lot.get("account_id") == acc["id"])
+    total = sum(lot.get("value") or 0 for x in summary["holdings"].get(kind) or [] for lot in x["lots"] if lot.get("account_id") == acc["id"])
     return {**acc, "total": round(total, 2)}
 
 
@@ -552,6 +636,8 @@ async def export_csv(u: dict = Depends(current_user)):
         for lot in x["lots"]:
             where = " · ".join(filter(None, [lot.get("account"), lot.get("network")]))
             w.writerow(["Crypto", x["name"], x.get("coin"), x.get("symbol"), where, f"{lot.get('qty') or 0:.10f}".rstrip("0").rstrip("."), x.get("price"), (x.get("price_date") or "")[:10], lot.get("value"), "", ""])
+    for d in s["holdings"].get("fd") or []:
+        w.writerow(["Fixed deposit", d["name"], "", "", f"{d['rate']}% a year · matures {d['maturity']}", "", "", "", d["value"], d["principal"], ""])
     for b in s["holdings"]["bonds"]:
         w.writerow(["Bond", b["name"], b.get("isin"), "", b.get("account") or "", b["qty"], "", b.get("as_of"), b["value"], b.get("cost") or "", ""])
     return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="kosh-portfolio.csv"'})
@@ -574,13 +660,14 @@ async def _member_view(user: dict, relation: str) -> dict:
     p = await _with_live_crypto(p)
     accs = normalize.uploads(p)
     s = await analytics.summarize(normalize.merged(p), accs)
-    invested = (s["mf"]["invested"] or 0) + (s["equity_gain"]["invested"] or 0)
-    invested_value = (s["mf"]["invested_value"] or 0) + (s["equity_gain"]["invested_value"] or 0)
+    fd = s.get("fd") or {}
+    invested = (s["mf"]["invested"] or 0) + (s["equity_gain"]["invested"] or 0) + (fd.get("invested") or 0)
+    invested_value = (s["mf"]["invested_value"] or 0) + (s["equity_gain"]["invested_value"] or 0) + (fd.get("value") or 0)
     rows = []
-    for kind in ("mf", "stocks", "us", "crypto", "bonds"):
+    for kind in ("mf", "stocks", "us", "crypto", "bonds", "fd"):
         for x in s["holdings"].get(kind) or []:
             if (x.get("value") or 0) > 0:
-                rows.append({"key": _holding_key(kind, x), "name": x["name"], "kind": kind, "value": round(x["value"], 2)})
+                rows.append({"key": _holding_key(kind, x) if kind != "fd" else f"fd:{uid}:{x['id']}", "name": x["name"], "kind": kind, "value": round(x["value"], 2)})
     nps = s["holdings"].get("nps") or {}
     if nps.get("value"):
         rows.append({"key": "nps", "name": "NPS", "kind": "nps", "value": round(nps["value"], 2)})

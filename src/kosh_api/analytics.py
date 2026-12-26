@@ -11,7 +11,7 @@ import re
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 
-from . import crypto, enrich, exposure, prices
+from . import crypto, deposits, enrich, exposure, prices
 from .db import db
 
 
@@ -224,7 +224,7 @@ def portfolio_xirr(raw_mf: list[dict], valued_mf: list[dict], today: date) -> fl
 
 
 # ---------------- summary + insights ----------------
-ASSET_LABEL = {"stocks": "Stocks", "us": "US stocks", "crypto": "Crypto", "equity": "Equity funds", "international": "International funds", "debt": "Debt funds", "hybrid": "Hybrid funds", "gold": "Gold", "silver": "Silver", "bonds": "Bonds", "nps": "NPS"}
+ASSET_LABEL = {"stocks": "Stocks", "us": "US stocks", "crypto": "Crypto", "equity": "Equity funds", "international": "International funds", "debt": "Debt funds", "hybrid": "Hybrid funds", "gold": "Gold", "silver": "Silver", "bonds": "Bonds", "nps": "NPS", "fd": "Fixed deposits"}
 
 
 # ---------------- asset classes for the overview chart ----------------
@@ -235,7 +235,7 @@ CLASSES = [
     ("silver", "Silver"),
     ("gold", "Gold"),
     ("crypto", "Crypto"),
-    ("debt", "Debt & bonds"),
+    ("debt", "Debt, bonds & FDs"),
     ("hybrid", "Hybrid"),
     ("other", "NPS & other"),
 ]
@@ -255,7 +255,7 @@ def _invested(pos: dict) -> tuple[float, float]:
     return 0.0, 0.0
 
 
-def breakdown(funds: list[dict], stocks: list[dict], us: list[dict], coins: list[dict], bonds: list[dict], nps: dict | None, total: float) -> list[dict]:
+def breakdown(funds: list[dict], stocks: list[dict], us: list[dict], coins: list[dict], bonds: list[dict], nps: dict | None, total: float, fds: list[dict] | None = None) -> list[dict]:
     """Asset class → subcategories, each with value, share, invested (where known), gain and today's change."""
     groups: dict[str, dict[str, dict]] = {}
 
@@ -286,6 +286,8 @@ def breakdown(funds: list[dict], stocks: list[dict], us: list[dict], coins: list
         add("crypto", x.get("name") or x.get("symbol") or "Coin", x)
     for b in bonds:
         add("debt", "Bonds", b)
+    for d in fds or []:
+        add("debt", "Fixed deposits", d)
     if nps and nps.get("value"):
         add("other", "NPS", nps)
 
@@ -351,7 +353,9 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
     total_crypto = sum(x["value"] for x in coins)
     total_bonds = sum(b["value"] for b in v["bonds"])
     total_nps = (v["nps"] or {}).get("value", 0.0)
-    total = total_mf + total_st + total_us + total_crypto + total_bonds + total_nps
+    fds = sorted((deposits.value(x, today) for x in holdings.get("fd") or []), key=lambda d: d["maturity"])
+    total_fd = sum(d["value"] for d in fds)
+    total = total_mf + total_st + total_us + total_crypto + total_bonds + total_nps + total_fd
 
     alloc: dict[str, float] = defaultdict(float)
     for m in funds:
@@ -361,13 +365,14 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
     alloc["crypto"] += total_crypto
     alloc["bonds"] += total_bonds
     alloc["nps"] += total_nps
+    alloc["fd"] += total_fd
     allocation = [{"key": k, "label": ASSET_LABEL.get(k, k.title()), "value": round(val, 2), "share": (val / total if total else 0)} for k, val in alloc.items() if val > 0]
     allocation.sort(key=lambda a: -a["value"])
 
     # by account: what each broker / the folios hold today
     acct: dict[str, dict] = {}
     kind_of = {s["id"]: s.get("kind") for s in statements}
-    for pos in funds + stocks + us + coins:
+    for pos in funds + stocks + us + coins + fds:
         for lot in pos["lots"]:
             label = lot.get("account") or "Mutual fund folios"
             a_ = acct.setdefault(label, {"label": label, "value": 0.0, "count": 0, "kind": kind_of.get(lot.get("account_id") or "")})
@@ -426,8 +431,13 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
     look = await exposure.compute(funds, stocks, us)
 
     insights = await build_insights({**v, "mf": funds, "stocks": stocks, "us": us, "crypto": coins}, total, statements, today, fees)
+    soon = [d for d in fds if not d["matured"] and d["days_left"] <= 30]
+    if soon:  # a fact about the person's own deposits; what to do with the money is theirs to decide
+        insights.insert(0, {"id": "fd-maturing", "tone": "info", "title": f"{len(soon)} fixed deposit{'s' if len(soon) > 1 else ''} mature{'' if len(soon) > 1 else 's'} in the next 30 days",
+                            "body": "Your bank will pay out or renew these on the maturity date, depending on the instruction you gave when opening them.",
+                            "rows": [{"name": d["name"], "value": d["maturity_value"], "detail": f"matures {d['maturity']}"} for d in soon]})
     fx = (us[0].get("fx") if us else None) or 0.0
-    at_statement = sum(m.get("value") or 0.0 for m in holdings["mf"] + holdings["stocks"] + holdings["bonds"]) + total_nps + sum((x.get("value_usd") or 0.0) * fx for x in holdings.get("us") or []) + total_crypto
+    at_statement = sum(m.get("value") or 0.0 for m in holdings["mf"] + holdings["stocks"] + holdings["bonds"]) + total_nps + sum((x.get("value_usd") or 0.0) * fx for x in holdings.get("us") or []) + total_crypto + total_fd
     return {
         "total": round(total, 2),
         "statement_value": round(at_statement, 2),
@@ -445,17 +455,18 @@ async def summarize(holdings: dict, statements: list[dict]) -> dict:
         },
         "stocks": {"value": round(total_st, 2), "count": len(stocks), "lots": len(v["stocks"])},
         "us": {"value": round(total_us, 2), "count": len(us), "lots": len(v["us"]), "usd_inr": fx or None, "value_usd": round(sum(x.get("value_usd") or 0 for x in us), 2)},
+        "fd": {"value": round(total_fd, 2), "count": len(fds), "invested": round(sum(d["principal"] for d in fds), 2), "maturity_value": round(sum(d["maturity_value"] for d in fds), 2)},
         "crypto": {"value": round(total_crypto, 2), "count": len(coins), "lots": len(v["crypto"]), "wallets": sum(1 for s in statements if s.get("kind") == "crypto")},
         "equity_gain": {"invested": round(st_invested, 2), "invested_value": round(st_cost_value, 2), "gain": round(st_cost_value - st_invested, 2), "cost_known_for": len(st_cost)},
         "xirr": portfolio_xirr(v["_raw_mf"], v["mf"], today),
         "allocation": allocation,
-        "breakdown": breakdown(funds, stocks, us, coins, v["bonds"], v["nps"], total),
+        "breakdown": breakdown(funds, stocks, us, coins, v["bonds"], v["nps"], total, fds),
         "accounts": accounts,
         "history": history,
         "movers": [{"id": x["id"], "name": x["name"], "kind": x.get("kind"), "day_change": x["day_change"], "value": x["value"]} for x in movers],
         "costs": fees,
         "exposure": look,
-        "holdings": {"mf": funds, "stocks": stocks, "us": us, "crypto": coins, "bonds": v["bonds"], "nps": v["nps"]},
+        "holdings": {"mf": funds, "stocks": stocks, "us": us, "crypto": coins, "bonds": v["bonds"], "nps": v["nps"], "fd": fds},
         "insights": insights,
     }
 

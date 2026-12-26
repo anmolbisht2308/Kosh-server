@@ -96,6 +96,7 @@ def merged(portfolio: dict) -> dict:
     bonds: list[dict] = []
     us: list[dict] = []
     coins: list[dict] = []
+    fds: list[dict] = []
     nps = None
     for a in accs:  # newest first
         h = a.get("holdings") or {}
@@ -113,6 +114,7 @@ def merged(portfolio: dict) -> dict:
         bonds += h.get("bonds") or []
         us += h.get("us") or []
         coins += h.get("crypto") or []
+        fds += h.get("fd") or []
         nps = nps or h.get("nps")
 
     folio_units: dict[str, list[float]] = {}
@@ -125,5 +127,5 @@ def merged(portfolio: dict) -> dict:
         if any(0 <= fu - u < 1 for fu in folio_units.get(m.get("isin") or "", [])):
             continue
         mf.append(m)
-    return {"mf": mf, "stocks": stocks, "bonds": bonds, "nps": nps, "us": us, "crypto": coins}
+    return {"mf": mf, "stocks": stocks, "bonds": bonds, "nps": nps, "us": us, "crypto": coins, "fd": fds}
 

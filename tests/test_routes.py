@@ -440,3 +440,71 @@ async def test_the_family_cap_holds(api, monkeypatch):
     for i in range(2):
         assert (await invite(api, a, f"cap{i}.{datetime.now().timestamp()}@example.com")).status_code == 201
     assert (await invite(api, a, f"cap9.{datetime.now().timestamp()}@example.com")).status_code == 409
+
+
+# ---------------- fixed deposits ----------------
+FD_BODY = {"bank": "State Bank of India", "label": "Tax saver", "principal": 100000, "rate": 7, "start": "2025-01-01", "maturity": "2030-01-01", "compounding": "quarterly", "payout": "cumulative"}
+
+
+@aio
+async def test_a_fixed_deposit_counts_everywhere_and_can_be_edited_and_removed(api):
+    u = await signup(api)
+    r = await api.post("/api/deposits", json=FD_BODY, headers=u["h"])
+    assert r.status_code == 201, r.text
+    dep = r.json()["deposit"]
+    assert dep["value"] > 100000 and dep["maturity_value"] > dep["value"]
+
+    p = (await api.get("/api/portfolio", headers=u["h"])).json()
+    assert p["empty"] is False and p["total"] == pytest.approx(dep["value"], abs=1)
+    assert [d["id"] for d in p["holdings"]["fd"]] == [dep["id"]]
+    assert any(a["key"] == "fd" for a in p["allocation"])
+    debt = next(c for c in p["breakdown"] if c["key"] == "debt")
+    assert [s["label"] for s in debt["subs"]] == ["Fixed deposits"] and debt["invested"] == 100000
+    acc = next(a for a in p["uploads"] if a["kind"] == "fd")
+    assert acc["total"] == pytest.approx(dep["value"], abs=1)
+    assert "Fixed deposit" in (await api.get("/api/portfolio/export.csv", headers=u["h"])).text
+
+    r = await api.put(f"/api/deposits/{dep['id']}", json={**FD_BODY, "principal": 200000}, headers=u["h"])
+    assert r.status_code == 200 and r.json()["deposit"]["principal"] == 200000
+    second = (await api.post("/api/deposits", json={**FD_BODY, "bank": "HDFC Bank", "label": None}, headers=u["h"])).json()["deposit"]
+    p = (await api.get("/api/portfolio", headers=u["h"])).json()
+    assert len(p["holdings"]["fd"]) == 2 and sum(1 for a in p["uploads"] if a["kind"] == "fd") == 1  # one account for all FDs
+
+    for d in (dep["id"], second["id"]):
+        assert (await api.delete(f"/api/deposits/{d}", headers=u["h"])).status_code == 200
+    assert (await api.get("/api/portfolio", headers=u["h"])).json() == {"empty": True}  # the empty account went too
+
+
+@aio
+async def test_one_users_deposits_are_invisible_and_untouchable_to_another(api):
+    a, b = await signup(api), await signup(api)
+    dep = (await api.post("/api/deposits", json=FD_BODY, headers=a["h"])).json()["deposit"]
+    assert (await api.get("/api/portfolio", headers=b["h"])).json() == {"empty": True}
+    assert (await api.put(f"/api/deposits/{dep['id']}", json=FD_BODY, headers=b["h"])).status_code == 404
+    assert (await api.delete(f"/api/deposits/{dep['id']}", headers=b["h"])).status_code == 404
+    assert len((await api.get("/api/portfolio", headers=a["h"])).json()["holdings"]["fd"]) == 1
+    for method, path in [("POST", "/api/deposits"), ("PUT", "/api/deposits/x"), ("DELETE", "/api/deposits/x")]:
+        assert (await api.request(method, path)).status_code == 401
+
+
+@aio
+async def test_an_impossible_deposit_is_refused_with_a_plain_message(api):
+    u = await signup(api)
+    r = await api.post("/api/deposits", json={**FD_BODY, "maturity": "2024-01-01"}, headers=u["h"])
+    assert r.status_code == 400 and "maturity date" in r.json()["error"]
+    assert (await api.post("/api/deposits", json={**FD_BODY, "rate": 0}, headers=u["h"])).status_code == 400
+    assert (await api.get("/api/portfolio", headers=u["h"])).json() == {"empty": True}
+
+
+@aio
+async def test_a_deposit_replaces_the_sample_and_shows_in_the_family_dashboard(api):
+    a, b = await signup(api, "Saver"), await signup(api)
+    assert (await api.post("/api/demo", headers=a["h"])).status_code == 200
+    dep = (await api.post("/api/deposits", json=FD_BODY, headers=a["h"])).json()["deposit"]
+    p = (await api.get("/api/portfolio", headers=a["h"])).json()
+    assert p["is_demo"] is False and [u_["kind"] for u_ in p["uploads"]] == ["fd"]
+    await link(api, a, b)
+    d = await dashboard(api, b)
+    saver = next(m for m in d["members"] if m["user_id"] == a["id"])
+    assert saver["total"] == pytest.approx(dep["value"], abs=1) and saver["invested"] == 100000
+    assert any(h["kind"] == "fd" for h in d["holdings"])

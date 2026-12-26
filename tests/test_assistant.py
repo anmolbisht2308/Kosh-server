@@ -210,7 +210,7 @@ def test_rebalance_checks_targets(ctx):
     assert "error" in ctx.tools.run("rebalance_plan", {"targets": {"bananas": 100}})
     r = ctx.tools.run("rebalance_plan", {"targets": {"equity_in": 70, "global": 15, "debt": 15}, "new_money": 100000})
     assert r["new_money_alone_reaches_target"] is False
-    assert set(r["new_money_split"]) == {"US & global", "Debt & bonds"}
+    assert set(r["new_money_split"]) == {"US & global", "Debt, bonds & FDs"}
 
 
 def test_project_growth_matches_closed_form(ctx):

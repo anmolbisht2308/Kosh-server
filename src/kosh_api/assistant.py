@@ -49,7 +49,7 @@ def _terms(text: str) -> list[str]:
 
 
 # ---------------- one flat row per holding ----------------
-TYPE_LABEL = {"mf": "Mutual fund", "etf": "ETF", "stock": "Indian stock", "us": "US stock", "crypto": "Crypto", "bond": "Bond", "nps": "NPS"}
+TYPE_LABEL = {"mf": "Mutual fund", "etf": "ETF", "stock": "Indian stock", "us": "US stock", "crypto": "Crypto", "bond": "Bond", "nps": "NPS", "fd": "Fixed deposit"}
 
 
 def _type_of(h: dict) -> str:
@@ -66,7 +66,7 @@ def _class_of(h: dict, typ: str) -> str:
         return "global"
     if typ == "crypto":
         return "crypto"
-    if typ in ("bond",):
+    if typ in ("bond", "fd"):
         return "debt"
     if typ == "nps":
         return "other"
@@ -174,6 +174,12 @@ def holdings_of(summary: dict) -> list[Holding]:
         out.append(Holding(id=b.get("id") or f"bond:{b.get('name')}", name=clean(b.get("name") or "Bond"), type="bond", asset_class="debt", value=v,
                            share=v / total if total else 0.0, invested=b.get("cost") or None, qty=b.get("qty"), accounts=[acct],
                            lots=[{"account": acct, "value": v, "cost": b.get("cost") or None, "qty": b.get("qty")}]))
+    for d in hs.get("fd") or []:
+        v = d.get("value") or 0.0
+        out.append(Holding(id=d["id"], name=clean(f"{d['name']} FD"), type="fd", asset_class="debt", value=v, share=v / total if total else 0.0,
+                           invested=d.get("principal"), gain=d.get("gain"), gain_pct=(d["gain"] / d["principal"]) if d.get("principal") else None,
+                           category=clean(f"{d['rate']}% a year, {d['payout']} interest, matures {d['maturity']} for {rupees(d['maturity_value'])}", 120),
+                           accounts=["Fixed deposits"], lots=[{"account": "Fixed deposits", "value": v, "cost": d.get("principal"), "qty": None}]))
     nps = hs.get("nps") or {}
     for s in nps.get("schemes") or []:
         v = s.get("value") or 0.0
@@ -208,7 +214,7 @@ def digest(summary: dict, holdings: list[Holding], today: str, accounts: list[le
     if mix:
         lines.append("Asset mix: " + "; ".join(f"{c['label']} {pct(c['share'])} ({short_rupees(c['value'])})" for c in mix) + ".")
     if accounts:
-        kinds = {"mf": "funds", "etf": "ETFs", "stock": "stocks", "us": "US stocks", "crypto": "coins", "bond": "bonds", "nps": "NPS"}
+        kinds = {"mf": "funds", "etf": "ETFs", "stock": "stocks", "us": "US stocks", "crypto": "coins", "bond": "bonds", "nps": "NPS", "fd": "FDs"}
         lines.append(f"ACCOUNTS ({len(accounts)}; a holding in two accounts counts in each):")
         for a in accounts:
             mix = ", ".join(f"{n} {kinds.get(t, t)}" for t, n in sorted(a.types.items(), key=lambda kv: -kv[1]))
@@ -337,7 +343,7 @@ SYNONYMS = {
     "america": ["us"], "american": ["us"], "nasdaq": ["us"], "foreign": ["us", "international"], "global": ["us", "international"],
     "risk": ["concentration", "diversify", "volatility"], "risky": ["risk", "concentration"], "diversified": ["diversify", "concentration"],
     "overlap": ["same", "category", "overlap"], "duplicate": ["overlap", "split"], "rebalance": ["allocation", "mix"],
-    "gold": ["gold"], "silver": ["silver"], "debt": ["debt", "bond"], "safe": ["debt", "emergency"], "sip": ["sip", "monthly"],
+    "gold": ["gold"], "silver": ["silver"], "debt": ["debt", "bond", "fd", "fixed deposit"], "safe": ["debt", "emergency"], "sip": ["sip", "monthly"],
 }
 
 
@@ -498,7 +504,7 @@ TOOL_SPECS: list[dict] = [
         "parameters": {"type": "object", "additionalProperties": False, "properties": {
             "account": {"type": "string", "description": "Account name or broker as listed under ACCOUNTS, e.g. 'Dhan'. Optional."},
             "query": {"type": "string", "description": "Words to match in name, symbol, category or sector. Optional."},
-            "type": {"type": "string", "enum": ["any", "mf", "etf", "stock", "us", "crypto", "bond", "nps"]},
+            "type": {"type": "string", "enum": ["any", "mf", "etf", "stock", "us", "crypto", "bond", "nps", "fd"]},
             "asset_class": {"type": "string", "enum": ["any", *CLASS_KEYS]},
             "filter": {"type": "string", "enum": ["any", "losing", "gaining", "regular_plan", "no_cost"]},
             "sort": {"type": "string", "enum": ["value", "gain_pct", "gain", "today", "expense_ratio"]},
@@ -510,7 +516,7 @@ TOOL_SPECS: list[dict] = [
         "description": "A full, exact review of one account and/or one kind of holding (or everything): count, value, concentration (largest, top 5, effective number), positions under 1%, gains and losers, sectors, market cap, overlap with funds, rule-of-thumb observations and the holdings list. Use for 'how good is my X', 'review my Y account', 'do you like my stocks'.",
         "parameters": {"type": "object", "additionalProperties": False, "properties": {
             "account": {"type": "string", "description": "Account name or broker as listed under ACCOUNTS. Optional."},
-            "type": {"type": "string", "enum": ["any", "stocks", "mf", "etf", "us", "crypto", "bond", "nps"]},
+            "type": {"type": "string", "enum": ["any", "stocks", "mf", "etf", "us", "crypto", "bond", "nps", "fd"]},
         }},
     }},
     {"type": "function", "function": {
