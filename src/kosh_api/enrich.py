@@ -131,6 +131,9 @@ def _meta_from_kuvera(d: dict) -> dict:
         "start_date": d.get("start_date"),
         "returns": {"1y": pct(r.get("year_1")), "3y": pct(r.get("year_3")), "5y": pct(r.get("year_5")), "as_of": r.get("date")},
         "fund_house": d.get("fund_house"),
+        "fund_name": d.get("fund_name"),
+        "volatility": round(_num(d.get("volatility")) / 100, 4) if _num(d.get("volatility")) is not None else None,
+        "since_launch": pct(r.get("inception")),
     }
 
 
@@ -153,7 +156,9 @@ async def fund_meta(isins: list[str], budget: float = 6.0) -> dict[str, dict]:
         return {}
     now = datetime.now(UTC)
     cached = {d["_id"]: d async for d in db.fund_meta.find({"_id": {"$in": isins}})}
-    due = [i for i in isins if i not in cached or (now - cached[i]["at"].replace(tzinfo=UTC)) > META_TTL]
+    # facts saved before we kept volatility are fetched again once
+    due = [i for i in isins if i not in cached or (now - cached[i]["at"].replace(tzinfo=UTC)) > META_TTL
+           or (cached[i].get("meta") and "volatility" not in cached[i]["meta"])]
     if due:
         async def work():
             async with httpx.AsyncClient(timeout=8, headers=_UA) as client:

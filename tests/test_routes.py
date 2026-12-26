@@ -117,7 +117,9 @@ async def test_every_private_route_needs_a_login(api):
                          ("DELETE", "/api/statements/abc"), ("GET", "/api/ask/status"), ("GET", "/api/portfolio/funds/x"),
                          ("GET", "/api/family"), ("GET", "/api/family/dashboard"), ("POST", "/api/family/invites"),
                          ("POST", "/api/family/invites/abc/accept"), ("POST", "/api/family/invites/abc/decline"),
-                         ("DELETE", "/api/family/invites/abc"), ("DELETE", "/api/family/links/abc")]:
+                         ("DELETE", "/api/family/invites/abc"), ("DELETE", "/api/family/links/abc"),
+                         ("GET", "/api/finder/cards/questions"), ("GET", "/api/finder/funds/questions"),
+                         ("POST", "/api/finder/cards"), ("POST", "/api/finder/funds")]:
         assert (await api.request(method, path)).status_code == 401, path
 
 
@@ -508,3 +510,79 @@ async def test_a_deposit_replaces_the_sample_and_shows_in_the_family_dashboard(a
     saver = next(m for m in d["members"] if m["user_id"] == a["id"])
     assert saver["total"] == pytest.approx(dep["value"], abs=1) and saver["invested"] == 100000
     assert any(h["kind"] == "fd" for h in d["holdings"])
+
+
+# ---------------- finder ----------------
+from kosh_api import finder  # noqa: E402
+
+FINDER_FUNDS = [
+    {"_id": "INFTEST00001", "bucket": "flexi_cap", "name": "Alpha Flexi Cap", "house": "Alpha Mutual Fund", "r1": 0.1, "r3": 0.15, "r5": 0.18, "er": 0.006, "aum_cr": 50_000, "vol": 0.13},
+    {"_id": "INFTEST00002", "bucket": "flexi_cap", "name": "Beta Flexi Cap", "house": "Beta Mutual Fund", "r1": 0.1, "r3": 0.14, "r5": 0.16, "er": 0.005, "aum_cr": 9_000, "vol": 0.11},
+    {"_id": "INFTEST00003", "bucket": "mid_cap", "name": "Gamma Mid Cap", "house": "Gamma Mutual Fund", "r1": 0.1, "r3": 0.2, "r5": 0.22, "er": 0.007, "aum_cr": 20_000, "vol": 0.18},
+    {"_id": "INFTEST00004", "bucket": "liquid", "name": "Delta Liquid", "house": "Delta Mutual Fund", "r1": 0.068, "r3": None, "r5": None, "er": 0.002, "aum_cr": 30_000, "vol": 0.003},
+]
+WEALTH = {"goal": "wealth", "horizon_wealth": "10_plus", "drop": "more", "priority": "returns"}
+
+
+async def seed_finder(version="v1"):
+    await finder.funds_col.delete_many({})
+    await finder.funds_col.insert_many([dict(f, at=datetime.now(UTC)) for f in FINDER_FUNDS])
+    await db.meta.update_one({"_id": "finder"}, {"$set": {"funds_version": version}}, upsert=True)
+    await finder.ensure_indexes()
+    return await finder.refresh()
+
+
+@aio
+async def test_every_answer_combination_is_worked_out_and_stored_then_served_from_the_store(api):
+    out = await seed_finder()
+    assert out == {"cards": 870, "funds": 96}
+    assert await finder.results.count_documents({"quiz": "cards"}) == 870
+    assert await finder.results.count_documents({"quiz": "funds", "version": "v1"}) == 96
+    assert await finder.refresh() == {}  # nothing changed, nothing redone
+    u = await signup(api)
+    qs = (await api.get("/api/finder/cards/questions", headers=u["h"])).json()
+    assert qs["paths"] == 870 and qs["questions"][0]["id"] == "need"
+    a = {"need": "shopping", "fee": "free", "shop_where": "amazon", "upi": "no", "spend": "mid"}
+    r = (await api.post("/api/finder/cards", json={"answers": a}, headers=u["h"])).json()
+    stored = await finder.results.find_one({"_id": "cards:" + r["key"]})
+    assert r["result"]["pick"]["id"] == stored["result"]["pick"]["id"] == "amazon-pay-icici"
+    f = (await api.post("/api/finder/funds", json={"answers": WEALTH}, headers=u["h"])).json()["result"]
+    assert [p["isin"] for p in f["picks"]] == ["INFTEST00001", "INFTEST00003"]
+    assert not any(p["held"] for p in f["picks"])
+
+
+@aio
+async def test_incomplete_or_made_up_answers_are_refused(api):
+    u = await signup(api)
+    for body in ({"answers": {"need": "shopping"}}, {"answers": {**WEALTH, "priority": "luck"}}, {"answers": "x"}):
+        r = await api.post("/api/finder/funds" if "goal" in str(body) else "/api/finder/cards", json=body, headers=u["h"])
+        assert r.status_code in (400, 422), body
+    assert (await api.post("/api/finder/loans", json={"answers": {}}, headers=u["h"])).status_code in (400, 422)
+
+
+@aio
+async def test_fund_results_are_redone_when_fund_data_changes(api):
+    await seed_finder("v1")
+    await finder.funds_col.update_one({"_id": "INFTEST00002"}, {"$set": {"r5": 0.25}})
+    await db.meta.update_one({"_id": "finder"}, {"$set": {"funds_version": "v2"}})
+    u = await signup(api)
+    f = (await api.post("/api/finder/funds", json={"answers": WEALTH}, headers=u["h"])).json()["result"]
+    assert f["picks"][0]["isin"] == "INFTEST00002"
+    assert (await finder.results.find_one({"_id": "funds:" + finder.Quiz.key(WEALTH)}))["version"] == "v2"
+    assert await finder.refresh() == {"funds": 96}  # the rest of the stale paths are redone in one go
+    assert await finder.results.count_documents({"quiz": "funds", "version": {"$ne": "v2"}}) == 0
+
+
+@aio
+async def test_a_fund_you_already_hold_is_marked_for_you_and_no_one_else(api):
+    await seed_finder("v3")
+    await db.prices.update_one({"_id": "INFTEST00001"}, {"$set": {"kind": "mf", "base": "alpha flexi cap fund"}}, upsert=True)
+    await db.prices.update_one({"_id": "INFTEST09999"}, {"$set": {"kind": "mf", "base": "alpha flexi cap fund", "plan": "regular"}}, upsert=True)
+    owner, other = await signup(api), await signup(api)
+    holding = {"isin": "INFTEST09999", "name": "ALPHA FLEXI CAP FUND - REGULAR", "units": 10, "held_in": "folio", "folio": "1"}
+    await db.portfolios.update_one({"_id": owner["id"]}, {"$set": {"accounts": [{"id": "a1", "key": "cas:x", "label": "CAS", "kind": "mf", "holdings": {"mf": [holding]}}]}}, upsert=True)
+    mine = (await api.post("/api/finder/funds", json={"answers": WEALTH}, headers=owner["h"])).json()["result"]["picks"]
+    theirs = (await api.post("/api/finder/funds", json={"answers": WEALTH}, headers=other["h"])).json()["result"]["picks"]
+    assert [p["held"] for p in mine] == [True, False]
+    assert [p["held"] for p in theirs] == [False, False]
+    assert "held" not in (await finder.results.find_one({"_id": "funds:" + finder.Quiz.key(WEALTH)}))["result"]["picks"][0]

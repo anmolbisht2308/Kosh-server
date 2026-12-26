@@ -24,7 +24,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
-from . import analytics, assistant, crypto, db, deposits, enrich, family, imports, llm, normalize, prices, verify
+from . import analytics, assistant, crypto, db, deposits, enrich, family, finder, imports, llm, normalize, prices, verify
 from .config import settings
 from .demo import demo_portfolio
 from .deps import current_user
@@ -52,12 +52,14 @@ EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$", re.I)
 async def lifespan(_app: FastAPI):
     await db.ensure_indexes()
     await family.ensure_indexes()
+    await finder.ensure_indexes()
     yield
 
 
 app = FastAPI(title="Kosh API", lifespan=lifespan, docs_url=None if settings.is_prod else "/docs", redoc_url=None)
 app.add_middleware(CORSMiddleware, allow_origins=settings.web_origin, allow_methods=["*"], allow_headers=["*"], max_age=3600)
 app.include_router(family.router)
+app.include_router(finder.router)
 
 
 @app.middleware("http")
@@ -873,7 +875,13 @@ async def refresh_prices(x_jobs_secret: str = Header("")):
     """Called by a scheduler every few hours in production, so the first visitor never waits."""
     if not settings.jobs_secret or not hmac.compare_digest(x_jobs_secret, settings.jobs_secret):
         raise HTTPException(403, "Forbidden")
-    return {"ok": True, "result": await prices.refresh(force=True)}
+    result = await prices.refresh(force=True)
+    try:
+        result["finder"] = await finder.refresh()
+    except Exception as e:  # the finder must never break the price refresh
+        log.warning("finder refresh failed: %s", e)
+        result["finder"] = f"failed: {e}"
+    return {"ok": True, "result": result}
 
 
 def main() -> None:
