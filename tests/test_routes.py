@@ -34,7 +34,7 @@ aio = pytest.mark.asyncio(loop_scope="session")
 
 import importlib  # noqa: E402
 
-from kosh_api import db, security  # noqa: E402  (after conftest set the test database)
+from kosh_api import db, family, security  # noqa: E402  (after conftest set the test database)
 
 main = importlib.import_module("kosh_api.main")  # the package also exports a main() entry point
 from kosh_api.config import settings  # noqa: E402
@@ -52,13 +52,14 @@ async def clean_db():
     assert db.db.name.endswith("_test")
     await db.client.drop_database(db.db.name)
     await db.ensure_indexes()
+    await family.ensure_indexes()
     yield
     await db.client.drop_database(db.db.name)
 
 
 @pytest.fixture(autouse=True)
 def fresh_limits():
-    for mod in (security, main):  # every in-memory limiter starts empty for each test
+    for mod in (security, main, family):  # every in-memory limiter starts empty for each test
         for lim in vars(mod).values():
             if isinstance(lim, security.RateLimiter):
                 lim.hits.clear()
@@ -113,7 +114,10 @@ async def test_the_sample_of_one_user_never_shows_for_another(api):
 @aio
 async def test_every_private_route_needs_a_login(api):
     for method, path in [("GET", "/api/portfolio"), ("GET", "/api/auth/me"), ("GET", "/api/portfolio/export.csv"), ("POST", "/api/demo"),
-                         ("DELETE", "/api/statements/abc"), ("GET", "/api/ask/status"), ("GET", "/api/portfolio/funds/x")]:
+                         ("DELETE", "/api/statements/abc"), ("GET", "/api/ask/status"), ("GET", "/api/portfolio/funds/x"),
+                         ("GET", "/api/family"), ("GET", "/api/family/dashboard"), ("POST", "/api/family/invites"),
+                         ("POST", "/api/family/invites/abc/accept"), ("POST", "/api/family/invites/abc/decline"),
+                         ("DELETE", "/api/family/invites/abc"), ("DELETE", "/api/family/links/abc")]:
         assert (await api.request(method, path)).status_code == 401, path
 
 
@@ -254,3 +258,185 @@ def test_checking_a_limit_stores_nothing():
     for i in range(1000):
         lim.guard(f"k{i}")
     assert len(lim.hits) == 0
+
+
+# ---------------- family ----------------
+async def invite(api, frm, email, relation="mother"):
+    return await api.post("/api/family/invites", json={"email": email, "relation": relation}, headers=frm["h"])
+
+
+async def family_of(api, user):
+    return (await api.get("/api/family", headers=user["h"])).json()
+
+
+async def dashboard(api, user):
+    r = await api.get("/api/family/dashboard", headers=user["h"])
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def link(api, a, b, relation="spouse"):
+    r = await invite(api, a, b["email"], relation)
+    assert r.status_code == 201, r.text
+    r = await api.post(f"/api/family/invites/{r.json()['invite']['id']}/accept", json={}, headers=b["h"])
+    assert r.status_code == 200, r.text
+    return next(m["link_id"] for m in (await family_of(api, a))["members"] if m["user_id"] == b["id"])
+
+
+@aio
+async def test_nothing_is_shared_until_the_invite_is_accepted(api):
+    a, b = await signup(api, "Asha"), await signup(api, "Bhanu")
+    await upload(api, a, zerodha("FA0001", qty=10))
+    await upload(api, b, zerodha("FB0001", qty=3))
+    r = await invite(api, a, b["email"], "son")
+    assert r.status_code == 201
+    inv = r.json()["invite"]["id"]
+
+    for who in (a, b):  # waiting: each still sees only themself
+        d = await dashboard(api, who)
+        assert [m["user_id"] for m in d["members"]] == [who["id"]]
+    fb = await family_of(api, b)
+    assert fb["members"] == [] and len(fb["incoming"]) == 1
+    assert fb["incoming"][0]["name"] == "Asha" and fb["incoming"][0]["they_call_you"] == "son" and fb["incoming"][0]["suggested"] == "parent"
+    assert [o["email"] for o in (await family_of(api, a))["outgoing"]] == [b["email"]]
+
+    r = await api.post(f"/api/family/invites/{inv}/accept", json={"relation": "mother"}, headers=b["h"])
+    assert r.status_code == 200
+    da, db_ = await dashboard(api, a), await dashboard(api, b)
+    assert {m["user_id"] for m in da["members"]} == {a["id"], b["id"]} == {m["user_id"] for m in db_["members"]}
+    assert next(m for m in da["members"] if m["user_id"] == b["id"])["relation"] == "son"
+    assert next(m for m in db_["members"] if m["user_id"] == a["id"])["relation"] == "mother"
+    assert da["total"] == db_["total"] == round(sum(m["total"] for m in da["members"]), 2)
+    tcs = next(h for h in da["holdings"] if h["kind"] == "stocks")
+    assert {o["name"] for o in tcs["owners"]} == {"Asha", "Bhanu"} and da["shared_holdings"] == 1
+    assert (await family_of(api, b))["incoming"] == [] and (await family_of(api, a))["outgoing"] == []
+
+
+@aio
+async def test_either_person_can_unlink_and_sharing_stops_both_ways(api):
+    for breaker in ("inviter", "invitee"):
+        a, b = await signup(api), await signup(api)
+        await upload(api, b, zerodha("UB0001"))
+        link_id = await link(api, a, b)
+        who = a if breaker == "inviter" else b
+        assert (await api.delete(f"/api/family/links/{link_id}", headers=who["h"])).status_code == 200
+        for x in (a, b):
+            assert len((await dashboard(api, x))["members"]) == 1
+            assert (await family_of(api, x))["members"] == []
+        assert (await api.delete(f"/api/family/links/{link_id}", headers=a["h"])).status_code == 404
+
+
+@aio
+async def test_a_stranger_cannot_accept_withdraw_or_break_someone_elses_link(api):
+    a, b, c = await signup(api), await signup(api), await signup(api)
+    inv = (await invite(api, a, b["email"])).json()["invite"]["id"]
+    assert (await api.post(f"/api/family/invites/{inv}/accept", json={}, headers=c["h"])).status_code == 404
+    assert (await api.post(f"/api/family/invites/{inv}/accept", json={}, headers=a["h"])).status_code == 404  # not your own
+    assert (await api.post(f"/api/family/invites/{inv}/decline", headers=c["h"])).status_code == 404
+    assert (await api.delete(f"/api/family/invites/{inv}", headers=c["h"])).status_code == 404
+    assert (await api.delete(f"/api/family/invites/{inv}", headers=b["h"])).status_code == 404  # only the sender withdraws
+    assert (await family_of(api, c))["incoming"] == []
+    await api.post(f"/api/family/invites/{inv}/accept", json={}, headers=b["h"])
+    link_id = (await family_of(api, a))["members"][0]["link_id"]
+    assert (await api.delete(f"/api/family/links/{link_id}", headers=c["h"])).status_code == 404
+    assert len((await dashboard(api, c))["members"]) == 1
+    assert len((await dashboard(api, a))["members"]) == 2
+    for bad in ("not-an-id", "0" * 24):
+        assert (await api.post(f"/api/family/invites/{bad}/accept", json={}, headers=b["h"])).status_code == 404
+        assert (await api.delete(f"/api/family/links/{bad}", headers=b["h"])).status_code == 404
+
+
+@aio
+async def test_links_are_not_passed_along(api):
+    a, b, c = await signup(api, "A"), await signup(api, "B"), await signup(api, "C")
+    await upload(api, c, zerodha("NC0001"))
+    await link(api, a, b)
+    await link(api, b, c)
+    assert {m["user_id"] for m in (await dashboard(api, a))["members"]} == {a["id"], b["id"]}
+    assert {m["user_id"] for m in (await dashboard(api, b))["members"]} == {a["id"], b["id"], c["id"]}
+
+
+@aio
+async def test_an_invite_says_the_same_thing_whether_or_not_the_email_has_an_account(api):
+    a, b = await signup(api), await signup(api)
+    known = await invite(api, a, b["email"])
+    unknown = await invite(api, a, f"nobody.{datetime.now().timestamp()}@example.com")
+    assert known.status_code == unknown.status_code == 201
+    assert set(known.json()["invite"]) == set(unknown.json()["invite"])
+
+
+@aio
+async def test_an_invite_to_someone_new_waits_for_them_to_sign_up(api):
+    a = await signup(api, "Early")
+    email = f"later.{datetime.now().timestamp()}@example.com"
+    assert (await invite(api, a, email, "daughter")).status_code == 201
+    r = await api.post("/api/auth/signup", json={"email": email, "password": PASSWORD, "name": "Later"})
+    later = {"id": r.json()["user"]["id"], "email": email, "h": {"authorization": f"Bearer {r.json()['token']}"}}
+    incoming = (await family_of(api, later))["incoming"]
+    assert [i["name"] for i in incoming] == ["Early"]
+
+
+@aio
+async def test_invite_mistakes_are_refused(api):
+    a, b = await signup(api), await signup(api)
+    assert (await invite(api, a, a["email"])).status_code == 400
+    assert (await invite(api, a, "not an email")).status_code == 400
+    assert (await api.post("/api/family/invites", json={"email": b["email"], "relation": "pet"}, headers=a["h"])).status_code == 400
+    assert (await invite(api, a, b["email"])).status_code == 201
+    assert (await invite(api, a, b["email"].upper())).status_code == 409  # already waiting
+    assert (await invite(api, b, a["email"])).status_code == 409  # they already invited you: accept instead
+    inv = (await family_of(api, b))["incoming"][0]["id"]
+    await api.post(f"/api/family/invites/{inv}/accept", json={}, headers=b["h"])
+    assert (await invite(api, b, a["email"])).status_code == 409  # already linked
+    assert (await invite(api, a, b["email"])).status_code == 409
+
+
+@aio
+async def test_declined_withdrawn_and_expired_invites_cannot_be_accepted(api):
+    a, b = await signup(api), await signup(api)
+    inv = (await invite(api, a, b["email"])).json()["invite"]["id"]
+    assert (await api.post(f"/api/family/invites/{inv}/decline", headers=b["h"])).status_code == 200
+    assert (await api.post(f"/api/family/invites/{inv}/accept", json={}, headers=b["h"])).status_code == 404
+
+    inv = (await invite(api, a, b["email"])).json()["invite"]["id"]  # declining doesn't block asking again
+    assert (await api.delete(f"/api/family/invites/{inv}", headers=a["h"])).status_code == 200
+    assert (await api.post(f"/api/family/invites/{inv}/accept", json={}, headers=b["h"])).status_code == 404
+
+    inv = (await invite(api, a, b["email"])).json()["invite"]["id"]
+    await family.links.update_one({"_id": family.ObjectId(inv)}, {"$set": {"expires_at": datetime.now(UTC) - timedelta(minutes=1)}})
+    assert (await family_of(api, b))["incoming"] == []
+    assert (await api.post(f"/api/family/invites/{inv}/accept", json={}, headers=b["h"])).status_code == 404
+    assert (await invite(api, a, b["email"])).status_code == 201  # an expired invite can be sent again
+    assert len((await dashboard(api, b))["members"]) == 1
+
+
+@aio
+async def test_deleting_an_account_ends_its_family_links(api):
+    a, b, c = await signup(api), await signup(api), await signup(api)
+    await link(api, a, b)
+    await invite(api, c, b["email"])
+    assert (await api.post("/api/me/delete", json={"password": PASSWORD}, headers=b["h"])).status_code == 200
+    assert len((await dashboard(api, a))["members"]) == 1
+    assert (await family_of(api, a))["members"] == []
+    assert await family.links.count_documents({"$or": [{"from_uid": b["id"]}, {"to_uid": b["id"]}, {"to_email": b["email"]}]}) == 0
+
+
+@aio
+async def test_a_family_members_sample_portfolio_is_not_added_to_the_family_total(api):
+    a, b = await signup(api), await signup(api)
+    await upload(api, a, zerodha("DA0001"))
+    assert (await api.post("/api/demo", headers=b["h"])).status_code == 200
+    await link(api, a, b)
+    d = await dashboard(api, a)
+    mine = next(m for m in d["members"] if m["user_id"] == a["id"])
+    theirs = next(m for m in d["members"] if m["user_id"] == b["id"])
+    assert theirs["is_demo"] is True and d["counted"] == 1 and d["total"] == mine["total"]
+
+
+@aio
+async def test_the_family_cap_holds(api, monkeypatch):
+    monkeypatch.setattr(family, "MAX_FAMILY", 2)
+    a = await signup(api)
+    for i in range(2):
+        assert (await invite(api, a, f"cap{i}.{datetime.now().timestamp()}@example.com")).status_code == 201
+    assert (await invite(api, a, f"cap9.{datetime.now().timestamp()}@example.com")).status_code == 409

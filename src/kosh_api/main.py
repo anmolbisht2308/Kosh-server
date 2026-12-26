@@ -15,7 +15,6 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
-from bson import ObjectId
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,9 +24,10 @@ from typing import Literal
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
-from . import analytics, assistant, crypto, db, enrich, imports, llm, normalize, prices, verify
+from . import analytics, assistant, crypto, db, enrich, family, imports, llm, normalize, prices, verify
 from .config import settings
 from .demo import demo_portfolio
+from .deps import current_user
 from .security import (
     check_secret,
     client_ip,
@@ -35,7 +35,6 @@ from .security import (
     login_limiter,
     new_recovery_code,
     normalize_recovery,
-    read_token,
     sign_token,
     signup_limiter,
     upload_limiter,
@@ -52,11 +51,13 @@ EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$", re.I)
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await db.ensure_indexes()
+    await family.ensure_indexes()
     yield
 
 
 app = FastAPI(title="Kosh API", lifespan=lifespan, docs_url=None if settings.is_prod else "/docs", redoc_url=None)
 app.add_middleware(CORSMiddleware, allow_origins=settings.web_origin, allow_methods=["*"], allow_headers=["*"], max_age=3600)
+app.include_router(family.router)
 
 
 @app.middleware("http")
@@ -115,6 +116,7 @@ FIELD_LABELS = {
     "recovery_code": "Recovery code",
     "file": "The file",
     "question": "Your question",
+    "relation": "Relation",
 }
 
 
@@ -160,16 +162,6 @@ def _email(raw: str) -> str:
 
 def _public(u: dict) -> dict:
     return {"id": str(u["_id"]), "email": u["email"], "name": u.get("name")}
-
-
-async def current_user(payload: dict = Depends(read_token)) -> dict:
-    try:
-        u = await db.users.find_one({"_id": ObjectId(payload.get("sub"))})
-    except Exception:
-        u = None
-    if not u or u.get("token_version", 0) != payload.get("v"):
-        raise HTTPException(401, "Your session has ended. Please log in again.")
-    return u
 
 
 @app.post("/api/auth/signup", status_code=201)
@@ -272,6 +264,7 @@ async def delete_account(body: DeleteIn, u: dict = Depends(current_user)):
     if wallet_keys:  # cached on-chain balances of this account's wallets
         await db.crypto_balances.delete_many({"_id": {"$in": wallet_keys}})
     await db.ai_usage.delete_many({"_id": {"$regex": f"^{re.escape(uid)}:"}})
+    await family.forget(u)
     await db.portfolios.delete_one({"_id": uid})
     await db.users.delete_one({"_id": u["_id"]})
     _ctx_cache.pop(uid, None)
@@ -562,6 +555,94 @@ async def export_csv(u: dict = Depends(current_user)):
     for b in s["holdings"]["bonds"]:
         w.writerow(["Bond", b["name"], b.get("isin"), "", b.get("account") or "", b["qty"], "", b.get("as_of"), b["value"], b.get("cost") or "", ""])
     return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="kosh-portfolio.csv"'})
+
+
+# ---------------- family ----------------
+def _holding_key(kind: str, x: dict) -> str:
+    """The same holding in two people's portfolios: a fund or share by ISIN, a US stock by ticker, a coin by id."""
+    ident = x.get("isin") or x.get("symbol") or x.get("coin") or x.get("name") or x.get("id")
+    return f"{kind}:{ident}"
+
+
+async def _member_view(user: dict, relation: str) -> dict:
+    """One family member's numbers, from their own portfolio, priced the same way as their own dashboard."""
+    uid = str(user["_id"])
+    base = {"user_id": uid, "name": (user.get("name") or "").strip() or user["email"].split("@")[0], "email": user["email"], "relation": relation}
+    p = await db.portfolios.find_one({"_id": uid})
+    if not normalize.uploads(p or {}):
+        return {**base, "empty": True}
+    p = await _with_live_crypto(p)
+    accs = normalize.uploads(p)
+    s = await analytics.summarize(normalize.merged(p), accs)
+    invested = (s["mf"]["invested"] or 0) + (s["equity_gain"]["invested"] or 0)
+    invested_value = (s["mf"]["invested_value"] or 0) + (s["equity_gain"]["invested_value"] or 0)
+    rows = []
+    for kind in ("mf", "stocks", "us", "crypto", "bonds"):
+        for x in s["holdings"].get(kind) or []:
+            if (x.get("value") or 0) > 0:
+                rows.append({"key": _holding_key(kind, x), "name": x["name"], "kind": kind, "value": round(x["value"], 2)})
+    nps = s["holdings"].get("nps") or {}
+    if nps.get("value"):
+        rows.append({"key": "nps", "name": "NPS", "kind": "nps", "value": round(nps["value"], 2)})
+    rows.sort(key=lambda r: -r["value"])
+    return {
+        **base,
+        "empty": False,
+        "is_demo": bool(p.get("is_demo")),
+        "total": s["total"],
+        "day_change": s["day_change"],
+        "invested": round(invested, 2) if invested else None,
+        "invested_value": round(invested_value, 2) if invested else None,
+        "gain": round(invested_value - invested, 2) if invested else None,
+        "accounts": len(accs),
+        "holdings_count": len(rows),
+        "allocation": [{"key": a["key"], "label": a["label"], "value": a["value"]} for a in s["allocation"]],
+        "_rows": rows,
+    }
+
+
+@app.get("/api/family/dashboard")
+async def family_dashboard(u: dict = Depends(current_user)):
+    """You and everyone you're linked with: each person's totals, and the family's combined. Only accepted,
+    direct links count, and a sample portfolio is never added to the family's totals."""
+    people = await family.linked_people(str(u["_id"]))
+    await _fresh_prices()
+    views = await asyncio.gather(_member_view(u, "self"), *[_member_view(m["user"], m["relation"]) for m in people])
+    counted = [v for v in views if not v.get("empty") and not v.get("is_demo")]
+    total = sum(v["total"] for v in counted)
+    invested = sum(v["invested"] or 0 for v in counted)
+    invested_value = sum(v["invested_value"] or 0 for v in counted)
+    alloc: dict[str, dict] = {}
+    combined: dict[str, dict] = {}
+    for v in counted:
+        for a in v["allocation"]:
+            slot = alloc.setdefault(a["key"], {"key": a["key"], "label": a["label"], "value": 0.0})
+            slot["value"] += a["value"]
+        for r in v["_rows"]:
+            slot = combined.setdefault(r["key"], {"name": r["name"], "kind": r["kind"], "value": 0.0, "owners": []})
+            slot["value"] += r["value"]
+            slot["owners"].append({"user_id": v["user_id"], "name": v["name"], "value": r["value"]})
+    for v in views:
+        rows = v.pop("_rows", [])
+        if not v.get("empty"):
+            v["top"] = [{"name": r["name"], "kind": r["kind"], "value": r["value"]} for r in rows[:5]]
+            v["share"] = v["total"] / total if total and any(c is v for c in counted) else None
+    holdings = sorted(combined.values(), key=lambda h: -h["value"])
+    for h in holdings:
+        h["value"] = round(h["value"], 2)
+        h["owners"].sort(key=lambda o: -o["value"])
+    return {
+        "members": list(views),
+        "total": round(total, 2),
+        "day_change": round(sum(v["day_change"] for v in counted), 2),
+        "invested": round(invested, 2) if invested else None,
+        "invested_value": round(invested_value, 2) if invested else None,
+        "gain": round(invested_value - invested, 2) if invested else None,
+        "counted": len(counted),
+        "allocation": sorted(({**a, "value": round(a["value"], 2), "share": a["value"] / total if total else 0} for a in alloc.values()), key=lambda a: -a["value"]),
+        "holdings": holdings[:25],
+        "shared_holdings": sum(1 for h in holdings if len(h["owners"]) > 1),
+    }
 
 
 # ---------------- the assistant ----------------
